@@ -23,7 +23,7 @@
  * `go(n, { motion })` resolves `{ index, seeked, superseded }` at rest, `seek()` finishes the
  * running move, `moving()`, `count()`, and a `tour:rest` event on `document` with the same detail.
  * Every move ends exactly once, so every go() resolves and fires one `tour:rest`. `superseded`
- * says something else cut the move short (the next move, leaving the tour, a citation), so the
+ * says something else cut the move short (the next move, leaving the tour, a citation re-marking the code pane on a code stop), so the
  * page may no longer be at that stop. Motion runs only in what is on screen.
  *
  * Plain browser JavaScript as a string, inlined into the one offline page: no library.

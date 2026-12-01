@@ -1030,7 +1030,8 @@ const TOUR_BOOTSTRAP = `
     /**
      * Show stop n, with motion unless { motion: false }. Resolves { index, seeked, superseded } at
      * rest: seeked if seek() or anything else ended it early, superseded if something else did
-     * (the next move, leaving the tour, a citation), so the page may no longer be at stop n.
+     * (the next move, leaving the tour, a citation re-marking the code pane on a code stop), so the
+     * page may no longer be at stop n.
      */
     go: function (n, opts) {
       if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n >= defs.length) {
