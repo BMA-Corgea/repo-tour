@@ -43,18 +43,22 @@ export function compress(text: string, max: number = SUMMARY_MAX): string {
   const clean = text.trim().replace(/\s+/g, ' ');
   if (clean.length <= max) return clean;
 
-  const sentences = clean.match(/[^.!?]+[.!?]+(?:\s|$)/g);
-  if (sentences) {
-    let out = '';
-    for (const s of sentences) {
-      if ((out + s).trim().length > max) break;
-      out += s;
-    }
-    const trimmed = out.trim();
-    // A single opening sentence longer than the budget leaves `out` empty — fall through
-    // to the hard cut rather than returning nothing.
-    if (trimmed.length > 0) return trimmed;
+  // Cut at sentence BOUNDARIES — a run of . ! ? followed by whitespace or the end — and keep
+  // the longest opening that fits. Never collect sentences with a global match: a dot with
+  // no space after it ("builder.py", "v1.2") can neither end such a match nor sit inside
+  // one, so the match restarts after it and silently drops the opening words (T-69). A
+  // prefix of the text is the only shape the short form may take.
+  const boundary = /[.!?]+(?=\s|$)/g;
+  let out = '';
+  for (let m = boundary.exec(clean); m; m = boundary.exec(clean)) {
+    const end = m.index + m[0].length;
+    if (end > max) break;
+    // an opening of bare punctuation ("? ...") says nothing; wait for one with a word in it
+    if (/[\p{L}\p{N}]/u.test(clean.slice(0, end))) out = clean.slice(0, end);
   }
+  // A single opening sentence longer than the budget leaves `out` empty — fall through
+  // to the hard cut rather than returning nothing.
+  if (out.length > 0) return out;
 
   const cut = clean.slice(0, max - 1);
   const lastSpace = cut.lastIndexOf(' ');
