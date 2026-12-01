@@ -11,9 +11,11 @@ here and found via the reference table below.
      what, why, where it stands, what is next. Never pruned while live. -->
 
 - **Foreman run 2026-12-01 (tokens and motion, the tour lane; GA-25, the owner's form of 2026-12-01):** the tour
-  starts to move. **T-69** (a system stop's short summary loses its opening when its first sentence names a file) is
-  in build on one seat; **T-70** (stop transitions: the code glides to the stop's lines and the highlight sweeps in) on
-  a second. **T-71** (play mode with captions) follows on the first free seat. **T-72** (narration in a voice-lab
+  starts to move. **T-70 is accepted** (`d162dd9`, accepted for the owner by the foreman after its own check, GA-25):
+  Next and Back now move the tour. The code pane glides to the stop's lines and the highlight sweeps in, the page
+  itself never scrolls, and reduced motion jumps straight there. **T-69** (a system stop's short summary loses its
+  opening when its first sentence names a file) is at gate, landing next. **T-71** (play mode with captions) follows
+  on the first free seat. **T-72** (narration in a voice-lab
   voice) and **T-73** (a narrated clip export) are built only after the shared motion kit's narration step lands. The
   tour page stays one offline file; reduced motion shows each stop's end state.
 - **Foreman run 2026-11-11 (the owner busy, then away from 5:35 pm Denver; announcements A-20261111-1712-5c46 and
@@ -70,8 +72,8 @@ here and found via the reference table below.
 - **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
 - **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
-- **T-69** (bug) — a stop's short summary keeps its opening when its first sentence names a file — in build (GA-25)
-- **T-70** (feature) — stop transitions: the code glides to the stop's lines, the highlight sweeps in — in build (GA-25)
+- **T-69** (bug) — a stop's short summary keeps its opening when its first sentence names a file — at gate, landing next (GA-25)
+- **T-70** (feature) — stop transitions: the code glides to the stop's lines, the highlight sweeps in — landed `d162dd9`, accepted (GA-25), at release
 - **T-71** (feature) — play mode: the tour runs stop by stop on its own, with captions — next free seat (GA-25)
 - **T-72** (feature) — narration: play mode speaks each stop in a voice-lab voice — after the motion kit's narration step (GA-25)
 - **T-73** (feature) — a narrated clip export of a tour or a range of its stops — after the motion kit's narration step (GA-25)
