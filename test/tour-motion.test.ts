@@ -189,8 +189,8 @@ describe('T-70: the tour moves between stops', () => {
       const done = await t.go(3);
       return { done, seen, moving: t.moving(), index: t.index() };
     });
-    expect(rest.done).toEqual({ index: 3, seeked: false });
-    expect(rest.seen).toEqual([{ index: 3, seeked: false }]);
+    expect(rest.done).toEqual({ index: 3, seeked: false, superseded: false });
+    expect(rest.seen).toEqual([{ index: 3, seeked: false, superseded: false }]);
     expect(rest.moving).toBe(false);
     expect(rest.index).toBe(3);
     // seek() finishes a running move at once and resolves its promise as seeked
@@ -204,7 +204,7 @@ describe('T-70: the tour moves between stops', () => {
     });
     expect(sought.wasMoving, 'a move to a new file deep down must be running right after go()').toBe(true);
     expect(sought.nowMoving).toBe(false);
-    expect(sought.done).toEqual({ index: 5, seeked: true });
+    expect(sought.done).toEqual({ index: 5, seeked: true, superseded: false });
     // a stop that does not exist is refused, not silently ignored
     const bad = await page.evaluate(() => (window as any).__tour.go(99).then(() => 'resolved', (e: Error) => e.message));
     expect(bad).toMatch(/no stop 99/);
@@ -313,6 +313,117 @@ describe('T-70: the tour moves between stops', () => {
     await ctx.close();
   }, 60_000);
 
+  it('the reader scrolling after the glide, while the highlight still sweeps, also wins, at rest and on a seek', async () => {
+    const { ctx, page } = await openTour(false);
+    const r = await page.evaluate(async () => {
+      const code = document.getElementById('code')!;
+      const t = (window as any).__tour;
+      const out: Array<{ how: string; afterGlide: boolean; top: number }> = [];
+      for (const how of ['rest', 'seek']) {
+        await t.go(4, { motion: false });
+        const want = code.scrollTop; // where the glide ends
+        await t.go(3, { motion: false });
+        const q = t.go(4);
+        // wait out the glide: the pane is at the stop's lines, the sweep is still running
+        let afterGlide = false;
+        for (let f = 0; f < 120 && t.moving(); f++) {
+          await new Promise((res) => requestAnimationFrame(res));
+          if (code.scrollTop === want) break;
+        }
+        // a few frames more, so the glide's own last frame is behind us
+        for (let f = 0; f < 4; f++) await new Promise((res) => requestAnimationFrame(res));
+        afterGlide = code.scrollTop === want && t.moving();
+        code.scrollTop = 11; // the reader's own scroll, during the sweep
+        if (how === 'seek') t.seek();
+        await q;
+        out.push({ how, afterGlide, top: code.scrollTop });
+      }
+      return out;
+    });
+    for (const o of r) {
+      expect(o.afterGlide, `(${o.how}) the move must still be running after the glide`).toBe(true);
+      expect(o.top, `(${o.how}) the end of the move must not drag the pane back from where the reader put it`).toBe(11);
+    }
+    await ctx.close();
+  }, 60_000);
+
+  it('a move cut short by the next move, or by leaving the tour, says so; an explicit seek does not', async () => {
+    const { ctx, page } = await openTour(false);
+    const r = await page.evaluate(async () => {
+      const t = (window as any).__tour;
+      const events: unknown[] = [];
+      document.addEventListener('tour:rest', (e) => events.push((e as CustomEvent).detail));
+      await t.go(3, { motion: false });
+      events.length = 0;
+      const a = t.go(4);
+      const b = t.go(5);           // cuts a short
+      t.seek();                    // an explicit seek of b
+      const ra = await a, rb = await b;
+      await t.go(3, { motion: false });
+      const c = t.go(4);
+      (document.getElementById('gend') as HTMLButtonElement | null)?.click();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      const rc = await c;
+      return { ra, rb, rc, events: events.slice(0, 2), index: t.index() };
+    });
+    expect(r.ra, 'a move cut short by the next one').toEqual({ index: 4, seeked: true, superseded: true });
+    expect(r.rb, 'a move ended by seek()').toEqual({ index: 5, seeked: true, superseded: false });
+    expect(r.events, 'tour:rest carries the same detail').toEqual([r.ra, r.rb]);
+    expect(r.rc, 'a move cut short by leaving the tour').toEqual({ index: 4, seeked: true, superseded: true });
+    expect(r.index).toBe(-1);
+    await ctx.close();
+  }, 60_000);
+
+  it('a citation re-marking the pane mid-sweep ends the move: no stale highlight paint on lines it left', async () => {
+    const { ctx, page, errors } = await openTour(false);
+    const r = await page.evaluate(async () => {
+      const t = (window as any).__tour, code = document.getElementById('code')!;
+      await t.go(3, { motion: false });
+      const p = t.go(4);
+      for (let f = 0; f < 36 && t.moving(); f++) await new Promise((res) => requestAnimationFrame(res));
+      const wasMoving = t.moving();
+      (window as any).__repo.mark(100, 101); // what a citation in the Ask panel does
+      await new Promise((res) => requestAnimationFrame(res));
+      const stale = Array.from(code.querySelectorAll('tr:not(.hit) td.ln'))
+        .filter((td) => getComputedStyle(td).backgroundImage !== 'none').length;
+      return { wasMoving, detail: await p, stale, anims: document.getAnimations().length };
+    });
+    expect(r.wasMoving, 'the sweep is still running when the citation lands').toBe(true);
+    expect(r.stale, 'no line the citation left keeps the sweep paint').toBe(0);
+    expect(r.detail).toEqual({ index: 4, seeked: true, superseded: true });
+    expect(r.anims).toBe(0);
+    expect(errors).toEqual([]);
+    await ctx.close();
+  }, 60_000);
+
+  it('nothing moves in a pane that is off screen (a narrow layout, scrolled down to the guide)', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 800, height: 600 }, reducedMotion: 'no-preference' });
+    await ctx.setOffline(true);
+    const page = await ctx.newPage();
+    await page.goto(pathToFileURL(pageFile).href);
+    const r = await page.evaluate(async () => {
+      const t = (window as any).__tour;
+      const code = document.getElementById('code')!;
+      await t.go(3, { motion: false });
+      // a long explanation pushes the controls well below the code pane; the reader scrolls down to them
+      const tall = document.createElement('div');
+      tall.style.height = '2400px';
+      document.getElementById('gtext')!.after(tall);
+      document.getElementById('gnext')!.scrollIntoView({ block: 'end' });
+      const rect = code.getBoundingClientRect();
+      const p = t.go(5);
+      const running = document.getAnimations()
+        .filter((a) => { const el = (a.effect as KeyframeEffect).target as Element | null; return !!el && code.contains(el); }).length;
+      const top = code.scrollTop;
+      await p;
+      return { codeBottom: rect.bottom, running, gliding: top !== code.scrollTop };
+    });
+    expect(r.codeBottom, 'the code pane is above the viewport').toBeLessThan(0);
+    expect(r.running, 'no sweep runs in a pane that is off screen').toBe(0);
+    expect(r.gliding, 'no glide runs in a pane that is off screen').toBe(false);
+    await ctx.close();
+  }, 60_000);
+
   it('under reduced motion every step jumps: no motion class, no animation, the same end frame', async () => {
     const still = await stillFrames(true);
     const { ctx, page, errors } = await openTour(true);
@@ -358,7 +469,7 @@ describe('T-70: the tour moves between stops', () => {
       return [a, b, c, d];
     });
     expect(r).toEqual([
-      { index: 0, seeked: false }, { index: 6, seeked: false }, { index: 7, seeked: false }, { index: 6, seeked: false },
+      { index: 0, seeked: false, superseded: false }, { index: 6, seeked: false, superseded: false }, { index: 7, seeked: false, superseded: false }, { index: 6, seeked: false, superseded: false },
     ]);
     expect(errors).toEqual([]);
     await ctx.close();

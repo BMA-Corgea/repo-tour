@@ -20,8 +20,11 @@
  * `prefers-reduced-motion: reduce`, every step jumps and nothing animates.
  *
  * The seam play mode (T-71) builds on is `window.__tour`, wired in repoview.ts:
- * `go(n, { motion })` resolves `{ index, seeked }` at rest, `seek()` finishes the running move,
- * `moving()`, `count()`, and a `tour:rest` event on `document` with the same detail.
+ * `go(n, { motion })` resolves `{ index, seeked, superseded }` at rest, `seek()` finishes the
+ * running move, `moving()`, `count()`, and a `tour:rest` event on `document` with the same detail.
+ * Every move ends exactly once, so every go() resolves and fires one `tour:rest`. `superseded`
+ * says something else cut the move short (the next move, leaving the tour, a citation), so the
+ * page may no longer be at that stop. Motion runs only in what is on screen.
  *
  * Plain browser JavaScript as a string, inlined into the one offline page: no library.
  */
@@ -55,6 +58,12 @@ export const TOUR_MOTION_SCRIPT = `
   function reduced() { return !!(mq && mq.matches); }
   function table() { return codeEl ? codeEl.querySelector('table.src') : null; }
   function shown(el) { return !!el && el.getClientRects().length > 0; }
+  // on screen now: motion in a pane the reader cannot see (a narrow layout scrolled to the guide) is skipped
+  function inView(el) {
+    if (!shown(el)) return false;
+    var r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
+  }
   function hitKey() {
     if (!codeEl) return '';
     var h = codeEl.querySelectorAll('tr.hit'), ids = [];
@@ -72,9 +81,9 @@ export const TOUR_MOTION_SCRIPT = `
   }
   function same(a, b) { for (var k in a) if (a[k] !== b[k]) return false; return true; }
 
-  /** The frame before a move. Finishes any move still running first. */
+  /** The frame before a move. A move still running is cut short first. */
   function capture() {
-    seek();
+    cut();
     var b = {
       table: table(), top: codeEl ? codeEl.scrollTop : 0, code: shown(codePanel), hits: hitKey(),
       arch: shown(archPanel), looks: null
@@ -87,23 +96,29 @@ export const TOUR_MOTION_SCRIPT = `
     return b;
   }
 
-  function rest(move, seeked) {
+  // seeked: the move was finished early. superseded: it was cut short by something else (the next
+  // move, leaving the tour, a citation re-marking the pane), so the page may no longer be at its stop.
+  function rest(move, seeked, superseded) {
     if (move.done) return;
     move.done = true;
     if (cur === move) cur = null;
     cancelAnimationFrame(move.raf);
-    // the glide's end is the scroll the tour already set: put it back, unless the reader or
-    // another file took the pane meanwhile
-    if (move.glide && !move.glide.dropped && table() === move.table) codeEl.scrollTop = move.glide.to;
+    if (move.watch) move.watch.disconnect();
+    // the glide's end is the scroll the tour already set: put it back if the glide was cut off
+    // mid-way, unless anything else (the reader, a citation, another file) has moved the pane since
+    var g = move.glide;
+    if (g && !g.dropped && table() === move.table && Math.abs(codeEl.scrollTop - g.last) <= 2) codeEl.scrollTop = g.to;
     for (var k = 0; k < move.anims.length; k++) { try { move.anims[k].cancel(); } catch (e) { /* gone */ } }
     if (svg) svg.classList.remove('tm-light');
-    var detail = { index: move.index, seeked: !!seeked };
+    var detail = { index: move.index, seeked: !!seeked, superseded: !!superseded };
     move.resolve(detail);
     document.dispatchEvent(new CustomEvent('tour:rest', { detail: detail }));
   }
 
   /** Finish the running move now: its resting frame shows at once. */
-  function seek() { if (cur) rest(cur, true); }
+  function seek() { if (cur) rest(cur, true, false); }
+  /** End the running move because something else takes over (its promise says superseded). */
+  function cut() { if (cur) rest(cur, true, true); }
 
   /** A jump: the resting frame, with every transition on the page held still for it. */
   function jump(move) {
@@ -114,7 +129,7 @@ export const TOUR_MOTION_SCRIPT = `
     var bar = document.getElementById('gbar');
     if (bar) getComputedStyle(bar).width;
     root.classList.remove('tm-still');
-    rest(move, false);
+    rest(move, false, false);
   }
 
   /**
@@ -122,13 +137,13 @@ export const TOUR_MOTION_SCRIPT = `
    * stop's resting frame. Resolves { index, seeked } when the page is at rest.
    */
   function run(before, index, motion) {
-    var move = { index: index, done: false, raf: 0, anims: [], glide: null, table: table(), resolve: null };
+    var move = { index: index, done: false, raf: 0, anims: [], glide: null, table: table(), resolve: null, watch: null };
     var p = new Promise(function (res) { move.resolve = res; });
     cur = move;
     if (motion === false || reduced() || document.hidden || !before) { jump(move); return p; }
 
     var waits = [];
-    var codeNow = shown(codePanel);
+    var codeNow = shown(codePanel) && inView(codeEl);
 
     // 1. the glide: the pane's own scroll, from where it was toward the stop's lines
     if (codeNow && move.table) {
@@ -178,7 +193,7 @@ export const TOUR_MOTION_SCRIPT = `
     }
 
     // 3. the light, on a diagram stop: each part, box and arrow eases from how it looked to how it rests
-    if (shown(archPanel) && svg) {
+    if (shown(archPanel) && svg && inView(svg)) {
       svg.classList.add('tm-light');
       var els = svgEls(), dim = {};
       if (!before.arch) {
@@ -209,11 +224,19 @@ export const TOUR_MOTION_SCRIPT = `
       for (var q = 0; q < ga.length; q++) move.anims.push(ga[q]);
     }
 
-    if (!waits.length && !move.anims.length) { rest(move, false); return p; }
+    // anything else re-marking or re-opening the pane mid-move (a citation, the Ask panel) ends it
+    if (codeNow && (move.glide || move.anims.length) && window.MutationObserver) {
+      move.watch = new MutationObserver(function () {
+        if (table() !== move.table || hitKey() !== hits) rest(move, true, true);
+      });
+      move.watch.observe(codeEl, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+    }
+
+    if (!waits.length && !move.anims.length) { rest(move, false, false); return p; }
     for (var w = 0; w < move.anims.length; w++) {
       waits.push(move.anims[w].finished.then(function () {}, function () {}));
     }
-    Promise.all(waits).then(function () { rest(move, false); });
+    Promise.all(waits).then(function () { rest(move, false, false); });
     return p;
   }
 
@@ -224,6 +247,7 @@ export const TOUR_MOTION_SCRIPT = `
     capture: capture,
     run: run,
     seek: seek,
+    cut: cut,
     moving: function () { return !!cur; },
     reduced: reduced
   };

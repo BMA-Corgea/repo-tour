@@ -909,7 +909,7 @@ const TOUR_BOOTSTRAP = `
     // The Ask panel stamps each message with the stop it was asked at, and can filter to it,
     // so both are stale the instant the tour moves.
     if (window.__askStopChanged) window.__askStopChanged();
-    return motion ? motion.run(before, n, !(opts && opts.motion === false)) : Promise.resolve({ index: n, seeked: false });
+    return motion ? motion.run(before, n, !(opts && opts.motion === false)) : Promise.resolve({ index: n, seeked: false, superseded: false });
   }
 
   // ---- disclosure: per-stop press, plus a global toggle for deep-read mode
@@ -1009,7 +1009,7 @@ const TOUR_BOOTSTRAP = `
   }
   function start() { startAt(0); }
   function stop() {
-    if (motion) motion.seek();
+    if (motion) motion.cut();
     layout.classList.remove('touring');
     idle.style.display = '';
     body.style.display = 'none';
@@ -1027,7 +1027,11 @@ const TOUR_BOOTSTRAP = `
     step: function () { return i >= 0 ? defs[i] : null; },
     index: function () { return i; },
     count: function () { return defs.length; },
-    /** Show stop n, with motion unless { motion: false }; resolves { index, seeked } at rest. */
+    /**
+     * Show stop n, with motion unless { motion: false }. Resolves { index, seeked, superseded } at
+     * rest: seeked if seek() or anything else ended it early, superseded if something else did
+     * (the next move, leaving the tour, a citation), so the page may no longer be at stop n.
+     */
     go: function (n, opts) {
       if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n >= defs.length) {
         return Promise.reject(new RangeError('no stop ' + n + ': this tour has ' + defs.length));
