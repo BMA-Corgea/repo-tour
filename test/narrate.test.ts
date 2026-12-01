@@ -4,7 +4,8 @@
  * compress() used to find sentences with a global match that could neither end at nor
  * contain a dot with no space after it ("builder.py", "v1.2"), so it restarted after the dot
  * and silently dropped everything before it. These tests pin the property that rules that
- * out for good: the short form is always the opening of the text, never a piece from inside.
+ * out: the short form is always the opening of the text, never a piece from inside. Checked
+ * on hand-picked cases and on a few thousand seeded random texts.
  */
 import { describe, expect, it } from 'vitest';
 import { compress, narrate } from '../src/narrate.js';
@@ -75,11 +76,61 @@ describe('T-69: compress keeps the opening words of the text', () => {
     expectOpeningOf(text, out);
   });
 
-  it('a last sentence that ends at the end of the text, with no space, still counts', () => {
+  it('a boundary after a file name or a version is found, and an unpunctuated end fits whole', () => {
     const text = 'The parser reads main.py first. ' + 'It then walks lib/util.py and stops.';
-    const out = compress(text, text.length - 1);
-    expect(out).toBe('The parser reads main.py first.');
+    expect(compress(text, text.length - 1)).toBe('The parser reads main.py first.');
     const whole = 'a'.repeat(20) + ' reads x.py. ' + 'b'.repeat(20) + ' ends v2.0.';
     expect(compress(whole + ' ' + 'c '.repeat(300), whole.length + 1)).toBe(whole);
+    // a text that fits needs no boundary at all: it comes back whole, ending with no space
+    expect(compress('Ends at the end with no space after v1.2.')).toBe('Ends at the end with no space after v1.2.');
+  });
+
+  it('a boundary landing exactly on the budget is kept', () => {
+    expect(compress('abc def. ghi. more words', 13)).toBe('abc def. ghi.');
+  });
+
+  it('a full stop before a closing quote or bracket ends the sentence', () => {
+    // every documented symbol stop reads: The author says: “<doc>” N lines, from line L. ...
+    const doc = 'Read every row of the source table into memory. ' + 'It keeps each row as a plain dict and more. '.repeat(7) + 'Then it stops here. ';
+    const text = `The author says: “${doc.trim()}” 6 lines, from line 1. It is public, and nothing calls it.`;
+    const out = compress(text);
+    expect(out, `summary: ${JSON.stringify(out)}`).toBe(`The author says: “${doc.trim()}”`);
+    expect(compress('Say it (see a.py.) Then more words follow here. ' + 'z '.repeat(200), 20)).toBe('Say it (see a.py.)');
+  });
+
+  it('a stray mark or an abbreviation never ends the summary', () => {
+    const stray = compress('Hello there. . World turns over. ' + 'q '.repeat(200), 20);
+    expect(stray, `summary: ${JSON.stringify(stray)}`).toBe('Hello there.');
+    // "e.g." is the only mark inside the budget: it must not become the end of the summary
+    const eg = 'The author says: “Pick a helper, e.g. ' + 'the one in util.py '.repeat(30) + 'and call it.” Done.';
+    const out = compress(eg);
+    expect(out, `summary: ${JSON.stringify(out)}`).not.toMatch(/e\.g\.$/);
+    expect(out.endsWith('…')).toBe(true);
+    expectOpeningOf(eg, out);
+    const ie = compress('Keep it short, i.e. ' + 'one long line '.repeat(10) + 'end. More.', 40);
+    expect(ie, `summary: ${JSON.stringify(ie)}`).not.toMatch(/i\.e\.$/);
+    expectOpeningOf('Keep it short, i.e. ' + 'one long line '.repeat(10) + 'end. More.', ie);
+  });
+
+  it('a long run of marks stays fast', () => {
+    const t0 = performance.now();
+    compress('word' + '.'.repeat(50_000) + 'x');
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
+  it('seeded random texts: always the opening, never over budget, never empty', () => {
+    let seed = 69;
+    const rnd = (n: number): number => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % n; };
+    const pieces = ['word', 'a.py', 'v1.2', 'e.g.', '.', '. ', '!', '? ', '... ', '“', '”', '"', ')', '(', ' ', '\n', '7', 'é'];
+    for (let k = 0; k < 3000; k++) {
+      let t = '';
+      const len = 5 + rnd(120);
+      for (let j = 0; j < len; j++) t += pieces[rnd(pieces.length)];
+      if (t.trim().length === 0) continue;
+      const max = 10 + rnd(80);
+      const out = compress(t, max);
+      expect(out.length, `over budget for ${JSON.stringify(t)} at ${max}`).toBeLessThanOrEqual(max);
+      expectOpeningOf(t, out);
+    }
   });
 });

@@ -43,18 +43,27 @@ export function compress(text: string, max: number = SUMMARY_MAX): string {
   const clean = text.trim().replace(/\s+/g, ' ');
   if (clean.length <= max) return clean;
 
-  // Cut at sentence BOUNDARIES — a run of . ! ? followed by whitespace or the end — and keep
-  // the longest opening that fits. Never collect sentences with a global match: a dot with
-  // no space after it ("builder.py", "v1.2") can neither end such a match nor sit inside
-  // one, so the match restarts after it and silently drops the opening words (T-69). A
-  // prefix of the text is the only shape the short form may take.
-  const boundary = /[.!?]+(?=\s|$)/g;
+  // Cut at sentence BOUNDARIES and keep the longest opening that fits. A boundary is a run
+  // of . ! ? (plus any closing quotes or brackets right after it, so `.”` and `.)` end a
+  // sentence too) followed by a space. Never collect sentences with a global match: a dot
+  // with no space after it ("builder.py", "v1.2") can neither end such a match nor sit
+  // inside one, so the match restarts after it and silently drops the opening words (T-69).
+  // A prefix of the text is the only shape the short form may take. (No boundary at the
+  // very end is needed: a text that fits whole has already returned above.) The lookbehind
+  // starts a match only at the first mark of a run, which keeps a long run linear.
+  const boundary = /(?<![.!?])[.!?]+["'”’)\]]*(?=\s)/g;
   let out = '';
+  let from = 0;
   for (let m = boundary.exec(clean); m; m = boundary.exec(clean)) {
     const end = m.index + m[0].length;
     if (end > max) break;
-    // an opening of bare punctuation ("? ...") says nothing; wait for one with a word in it
-    if (/[\p{L}\p{N}]/u.test(clean.slice(0, end))) out = clean.slice(0, end);
+    const sentence = clean.slice(from, m.index);
+    from = end;
+    // A "sentence" with no letter or digit (a stray ". " or a leading "?") says nothing,
+    // and "e.g." / "i.e." are abbreviations, not ends: neither may close the summary.
+    if (!/[\p{L}\p{N}]/u.test(sentence)) continue;
+    if (/(?:^|[\s(“"'])\p{L}(?:\.\p{L})+$/u.test(sentence)) continue;
+    out = clean.slice(0, end);
   }
   // A single opening sentence longer than the budget leaves `out` empty — fall through
   // to the hard cut rather than returning nothing.
