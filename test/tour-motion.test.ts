@@ -143,12 +143,22 @@ async function frameOf(page: Page) {
   });
 }
 
-/** The frame stop n shows with no motion at all: today's page. */
+/** Next through every stop, then Back through every stop. */
+const ROUTE: Array<{ to: number; ctl: string }> = [];
+for (let n = 1; n < STEPS.length; n++) ROUTE.push({ to: n, ctl: 'gnext' });
+for (let n = STEPS.length - 2; n >= 0; n--) ROUTE.push({ to: n, ctl: 'gback' });
+
+/**
+ * The frame each move of ROUTE rests on with no motion at all: today's page. Taken along the
+ * same route, not stop by stop, because a stop with no line range keeps whatever the pane
+ * showed before it (today's behaviour), so its frame depends on the way in.
+ */
 async function stillFrames(reduced: boolean): Promise<Frame[]> {
   const { ctx, page } = await openTour(reduced);
   const out: Frame[] = [];
-  for (let n = 0; n < STEPS.length; n++) {
-    await page.evaluate((k) => (window as any).__tour.go(k, { motion: false }), n);
+  await page.evaluate(() => (window as any).__tour.go(0, { motion: false }));
+  for (const { to } of ROUTE) {
+    await page.evaluate((k) => (window as any).__tour.go(k, { motion: false }), to);
     await page.evaluate(() => document.getAnimations().forEach((a) => a.finish()));
     out.push(await frameOf(page));
   }
@@ -210,9 +220,7 @@ describe('T-70: the tour moves between stops', () => {
 
     // Next through every stop, then Back through every stop. Odd moves are left to finish on
     // their own; even moves are seeked to their end. Both must rest on the same still frame.
-    const route: Array<{ to: number; ctl: string }> = [];
-    for (let n = 1; n < STEPS.length; n++) route.push({ to: n, ctl: 'gnext' });
-    for (let n = STEPS.length - 2; n >= 0; n--) route.push({ to: n, ctl: 'gback' });
+    const route = ROUTE;
 
     const seen = { glide: 0, sweep: 0, light: 0 };
     for (let k = 0; k < route.length; k++) {
@@ -248,7 +256,7 @@ describe('T-70: the tour moves between stops', () => {
       expect(samples.moving).toBe(false);
       for (const f of samples.frames) expect(f.pageY, `the page itself never scrolls (move ${k})`).toBe(0);
 
-      const end = still[to]!;
+      const end = still[k]!;
       const tops = samples.frames.map((f) => f.top);
       if (tops.some((y) => y !== end.scrollTop && y > 0 && Math.abs(y - end.scrollTop) > 1)) seen.glide++;
       if (samples.frames.some((f) => f.size.some((s) => /^(?!100%)\d+(\.\d+)?% 100%$/.test(s)))) seen.sweep++;
@@ -309,9 +317,7 @@ describe('T-70: the tour moves between stops', () => {
     const still = await stillFrames(true);
     const { ctx, page, errors } = await openTour(true);
     await press(page, 'startbig');
-    const route: Array<{ to: number; ctl: string }> = [];
-    for (let n = 1; n < STEPS.length; n++) route.push({ to: n, ctl: 'gnext' });
-    for (let n = STEPS.length - 2; n >= 0; n--) route.push({ to: n, ctl: 'gback' });
+    const route = ROUTE;
     for (const [k, { to, ctl }] of route.entries()) {
       const r = await page.evaluate((c) => {
         (document.getElementById(c) as HTMLButtonElement).click();
@@ -323,7 +329,7 @@ describe('T-70: the tour moves between stops', () => {
       expect(r.moving, `reduced motion: move ${k} must already be at rest`).toBe(false);
       expect(r.motionClass, `reduced motion: move ${k} left a motion class`).toBe(0);
       expect(r.anims, `reduced motion: move ${k} ran an animation`).toEqual([]);
-      expect(await frameOf(page), `reduced motion: move ${k} to stop ${to}`).toEqual(still[to]);
+      expect(await frameOf(page), `reduced motion: move ${k} to stop ${to}`).toEqual(still[k]);
     }
     // the same with motion explicitly off, under no reduced-motion preference: play mode's jump
     const { ctx: c2, page: p2 } = await openTour(false);
