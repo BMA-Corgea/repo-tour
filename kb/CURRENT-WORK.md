@@ -10,6 +10,12 @@ here and found via the reference table below.
 <!-- What is in motion right now: one line per active ticket/effort —
      what, why, where it stands, what is next. Never pruned while live. -->
 
+- **Foreman run 2026-12-01 (tokens and motion, the tour lane; GA-25, the owner's form of 2026-12-01):** the tour
+  starts to move. **T-69** (a system stop's short summary loses its opening when its first sentence names a file) is
+  in build on one seat; **T-70** (stop transitions: the code glides to the stop's lines and the highlight sweeps in) on
+  a second. **T-71** (play mode with captions) follows on the first free seat. **T-72** (narration in a voice-lab
+  voice) and **T-73** (a narrated clip export) are built only after the shared motion kit's narration step lands. The
+  tour page stays one offline file; reduced motion shows each stop's end state.
 - **Foreman run 2026-11-11 (the owner busy, then away from 5:35 pm Denver; announcements A-20261111-1712-5c46 and
   A-20261111-1731-24c9):** **T-58 is complete** (`c08940d`, signed off for the owner by the foreman after its own check,
   GA-19): a PR tour now tells the truth about the diff itself. A file turned into a folder tours instead of failing, an
@@ -18,8 +24,8 @@ here and found via the reference table below.
   bounded prompts and no binary bytes, a package folder shows its diffs, and the CLI keeps its columns. Its review
   failed the first build on four blockers, all fixed. **T-63 is landed** (`50d71d5`, from Build Tutorials' T-72 patch,
   on the owner's Nov 10 form, GA-21): a `.gitattributes` or a `.repo-tour/` cache file the repository commits as a
-  link, a FIFO or a huge file is no longer read; it waits at the owner's accept. Two more security fixes,
-  started tonight under the owner's "security holes only" rule, are **landed** and wait at his accept with T-63:
+  link, a FIFO or a huge file is no longer read. Two more security fixes, started that night under the owner's
+  "security holes only" rule, landed beside it; the owner accepted all three on 2026-11-17 (GA-24):
   **T-67** (`6ba0f11`, GA-23): repo-tour writes its `.repo-tour/` cache only inside the repository it tours; a link the
   repository commits there is replaced or refused, never written through, and a refused cache is said in one line.
   **T-59** (`237dfab`, GA-22): a file, folder or branch name, or a value in a cache the repository ships, prints in the
@@ -60,19 +66,23 @@ here and found via the reference table below.
 - **T-21** (bug) — A Ctrl-C through the ./repo-tour launcher can kill repo-tour before it cleans up (its… — intake
 - **T-33** (bug) — After an update every open tour reloads at once, and each waits behind the rebu… — intake
 - **T-55** (techdebt) — Parse in a worker that can be stopped (parked until its trigger): give a huge f… — intake
-- **T-63** (bug) — a hostile `.gitattributes` or cache file is no longer read without end — landed `50d71d5`, at the owner's accept
-- **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, at the owner's accept
-- **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, at the owner's accept
+- **T-63** (bug) — a hostile `.gitattributes` or cache file is no longer read without end — landed `50d71d5`, accepted (GA-24), at release
+- **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
+- **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
+- **T-69** (bug) — a stop's short summary keeps its opening when its first sentence names a file — in build (GA-25)
+- **T-70** (feature) — stop transitions: the code glides to the stop's lines, the highlight sweeps in — in build (GA-25)
+- **T-71** (feature) — play mode: the tour runs stop by stop on its own, with captions — next free seat (GA-25)
+- **T-72** (feature) — narration: play mode speaks each stop in a voice-lab voice — after the motion kit's narration step (GA-25)
+- **T-73** (feature) — a narrated clip export of a tour or a range of its stops — after the motion kit's narration step (GA-25)
 
 ## Waiting on
 
 <!-- Holds: "waiting at <gate> on <keyholder> since <date>, ping sent to
      <channel>" — no session should discover a hold by archaeology (ruling 24). -->
 
-- **T-63, T-67, T-59** — waiting at accept on the owner since 2026-11-11, each landed and pushed with a check sheet
-  (`.autodev/evidence/<ticket>/uat.md`); no recorded answer of the owner's lets the foreman sign these three off.
-  T-55 and T-68 are parked for the owner.
+- **T-72, T-73** — their build waits on the shared motion kit's narration step (another repo's work); refine and plan
+  may run first. **T-55** and **T-68** are parked for the owner.
 - **T-21** and **T-33** — the owner said "not now" (GA-14, GA-15). **T-19** — parked by the owner (GA-13).
 
 ## Recent past (~15 items / ~30 days)
@@ -80,9 +90,10 @@ here and found via the reference table below.
 <!-- One line per completed item, WITH the why. Newest first. Prune from the
      bottom; the permanent record lives in tickets, events.jsonl, and wiki. -->
 
+- 2026-11-17 **T-63, T-59, T-67 accepted** by the owner on the evidence (GA-24); they sit at release.
 - 2026-11-11 **T-67, T-59, T-63 landed** (`6ba0f11`, `237dfab`, `50d71d5`) — a repository can no longer steer repo-tour
   through what it commits: no endless read of a planted file, no write through a planted link, no escape sequence or
-  forged line in the terminal. Why: repo-tour reads repositories its owner did not write. Each waits at his accept.
+  forged line in the terminal. Why: repo-tour reads repositories its owner did not write.
 - 2026-11-11 **T-57 CLOSED superseded** by T-68 (the same parked list plus two runs' finds: still one ticket);
   **T-60 CLOSED duplicate** of T-67 (T-59's reviewer found the same write on its own).
 - 2026-11-11 **T-58 COMPLETE** (signed off for the owner by the foreman, GA-19; landed `c08940d`) — ten wrong answers a
