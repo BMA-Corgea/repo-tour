@@ -112,6 +112,23 @@ describe('T-69: compress keeps the opening words of the text', () => {
     expectOpeningOf('Keep it short, i.e. ' + 'one long line '.repeat(10) + 'end. More.', ie);
   });
 
+  it('a quoted or bracketed mark inside a sentence does not end it', () => {
+    const quoted = compress("Split the dotted name on '.' and return every part as a list of words.", 60);
+    expect(quoted, `summary: ${JSON.stringify(quoted)}`).not.toBe("Split the dotted name on '.'");
+    expect(quoted.endsWith('…')).toBe(true);
+    const call = compress("It calls name.split('.') once and keeps every piece it finds along the way.", 60);
+    expect(call, `summary: ${JSON.stringify(call)}`).not.toBe("It calls name.split('.')");
+    expect(call.endsWith('…')).toBe(true);
+    // a CLOSING quote before the mark still ends the sentence
+    const closed = compress('Set the flag to "on". Then restart the server and watch it come back up.', 30);
+    expect(closed, `summary: ${JSON.stringify(closed)}`).toBe('Set the flag to "on".');
+  });
+
+  it('only e.g. and i.e. are skipped as abbreviations; U.S. can end a sentence', () => {
+    const us = compress('It was built in the U.S. Then it moved to a much larger team abroad.', 40);
+    expect(us, `summary: ${JSON.stringify(us)}`).toBe('It was built in the U.S.');
+  });
+
   it('a long run of marks stays fast', () => {
     const t0 = performance.now();
     compress('word' + '.'.repeat(50_000) + 'x');

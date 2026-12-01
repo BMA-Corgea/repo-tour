@@ -58,11 +58,15 @@ export function compress(text: string, max: number = SUMMARY_MAX): string {
     const end = m.index + m[0].length;
     if (end > max) break;
     const sentence = clean.slice(from, m.index);
+    // Not an end at all: a mark that is itself quoted or bracketed ("on '.' and",
+    // "split('.')", "(.)") — it sits right after an OPENING quote or bracket — and the
+    // abbreviations "e.g." and "i.e.". A closing quote before the mark ("on". Then) still ends.
+    const before = clean.slice(Math.max(0, m.index - 2), m.index);
+    if (/(?:^|[\s([“‘])["']$|[([“‘]$/u.test(before)) continue;
+    if (/(?:^|[\s([“"'])(?:e\.g|i\.e)$/iu.test(sentence)) continue;
     from = end;
-    // A "sentence" with no letter or digit (a stray ". " or a leading "?") says nothing,
-    // and "e.g." / "i.e." are abbreviations, not ends: neither may close the summary.
+    // A "sentence" with no letter or digit (a stray ". " or a leading "?") says nothing.
     if (!/[\p{L}\p{N}]/u.test(sentence)) continue;
-    if (/(?:^|[\s(“"'])\p{L}(?:\.\p{L})+$/u.test(sentence)) continue;
     out = clean.slice(0, end);
   }
   // A single opening sentence longer than the budget leaves `out` empty — fall through
