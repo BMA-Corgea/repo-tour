@@ -17,6 +17,7 @@ import type { UnparsedFile } from './types.js';
 import type { CodeStep } from './codetour.js';
 import type { Architecture } from './architecture.js';
 import { baseCss, alternateCss, skinPicker, skinScript } from './skins.js';
+import { TOUR_MOTION_CSS, TOUR_MOTION_SCRIPT } from './tourmotion.js';
 import { narrate } from './narrate.js';
 import { repoSlug } from './pr.js';
 import { askPanelScript, askPanelHtml, ASK_CSS } from './askpanel.js';
@@ -810,8 +811,14 @@ const TOUR_BOOTSTRAP = `
     if (line) window.__repo.mark(line, line);
   };
 
-  window.__tour = { step: function () { return null; }, index: function () { return -1; } };
+  // T-70: the seam play mode (T-71) drives. With no stops there is nothing to go to.
+  window.__tour = {
+    step: function () { return null; }, index: function () { return -1; }, count: function () { return 0; },
+    go: function (n) { return Promise.reject(new RangeError('no stop ' + n + ': this page has no tour')); },
+    seek: function () {}, moving: function () { return false; }
+  };
   if (!defs.length || !btn) return;
+  var motion = window.__tourMotion || null;
 
   var el = {
     step: document.getElementById('gstep'), title: document.getElementById('gtitle'),
@@ -852,8 +859,11 @@ const TOUR_BOOTSTRAP = `
     });
   }
 
-  function show(n) {
+  // Shows stop n. T-70: the move there is played from the frame before (motion.capture) to
+  // the frame this function leaves, which is the stop's resting frame; it resolves at rest.
+  function show(n, opts) {
     if (n < 0 || n >= defs.length) return;
+    var before = motion ? motion.capture() : null;
     i = n;
     var s = defs[n];
     if (s.architecture) {
@@ -899,6 +909,7 @@ const TOUR_BOOTSTRAP = `
     // The Ask panel stamps each message with the stop it was asked at, and can filter to it,
     // so both are stale the instant the tour moves.
     if (window.__askStopChanged) window.__askStopChanged();
+    return motion ? motion.run(before, n, !(opts && opts.motion === false)) : Promise.resolve({ index: n, seeked: false, superseded: false });
   }
 
   // ---- disclosure: per-stop press, plus a global toggle for deep-read mode
@@ -989,15 +1000,16 @@ const TOUR_BOOTSTRAP = `
     show(chapters[Number(b.getAttribute('data-ch'))].from);
   });
 
-  function startAt(n) {
+  function startAt(n, opts) {
     layout.classList.add('touring');
     idle.style.display = 'none';
     body.style.display = '';
     window.openPane('guide');
-    show(n);
+    return show(n, opts);
   }
   function start() { startAt(0); }
   function stop() {
+    if (motion) motion.cut();
     layout.classList.remove('touring');
     idle.style.display = '';
     body.style.display = 'none';
@@ -1011,7 +1023,26 @@ const TOUR_BOOTSTRAP = `
     i = -1;
   }
 
-  window.__tour = { step: function () { return i >= 0 ? defs[i] : null; }, index: function () { return i; } };
+  window.__tour = {
+    step: function () { return i >= 0 ? defs[i] : null; },
+    index: function () { return i; },
+    count: function () { return defs.length; },
+    /**
+     * Show stop n, with motion unless { motion: false }. Resolves { index, seeked, superseded } at
+     * rest: seeked if seek() or anything else ended it early, superseded if something else did
+     * (the next move, leaving the tour, a citation re-marking the code pane on a code stop), so the
+     * page may no longer be at stop n.
+     */
+    go: function (n, opts) {
+      if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n >= defs.length) {
+        return Promise.reject(new RangeError('no stop ' + n + ': this tour has ' + defs.length));
+      }
+      return i < 0 ? startAt(n, opts) : show(n, opts);
+    },
+    /** Finish the running move now; its resting frame shows at once. */
+    seek: function () { if (motion) motion.seek(); },
+    moving: function () { return !!(motion && motion.moving()); }
+  };
 
   btn.addEventListener('click', start);
   document.getElementById('gnote').addEventListener('click', function () {
@@ -1190,6 +1221,7 @@ export function renderRepoView(result: DigestResult, opts: RepoViewOptions): str
 <style>${baseCss()}</style>
 <style>${alternateCss()}</style>
 <style>${ASK_CSS}</style>
+<style>${TOUR_MOTION_CSS}</style>
 <script>${skinScript()}</script>
 ${opts.servedBy ? `<script>${liveReloadScript()}</script>` : ''}
 ${opts.servedBy ? `<script>${freshnessScript(opts.servedBy.repoPath, opts.servedBy.builtAt)}</script>` : ''}
@@ -1354,6 +1386,7 @@ ${unreadBar(unparsed)}
 <script>window.__TOPFILE__ = ${embedJson(topFileOf)};</script>
 <script>${HIGHLIGHTER}</script>
 <script>${APP}</script>
+<script>${TOUR_MOTION_SCRIPT}</script>
 <script>${TOUR_BOOTSTRAP}</script>
 <script>${NOTES}</script>
 <script>${askPanelScript({
