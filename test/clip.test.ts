@@ -863,6 +863,13 @@ describe('readVoiceKeys: each stop’s voice cache key, from the page’s window
       .replace('<body>', `<body><script>window.__REPO__ = ${JSON.stringify({ files: { 'src/x.ts': forged } })};</script>`);
     expect(readVoiceKeys(html)).toEqual([null, KEY2, null]);
   });
+  it('reads every such script element, as readPlay does: an earlier one that holds no keys does not hide the page’s', () => {
+    const page = voicedPage([null, { src: 's', key: KEY2 }, null]);
+    for (const early of ['window.__VOICE__ = window.__VOICE__ || [];', 'window.__VOICE__ = null;', 'window.__VOICE__ = [null, null, null];']) {
+      const html = page.replace('<body>', `<body><script>${early}</script>`);
+      expect(readVoiceKeys(html), early).toEqual([null, KEY2, null]);
+    }
+  });
 });
 
 describe('the clip’s sound from the tour’s voice', () => {
