@@ -124,16 +124,16 @@ export function outDir(o: {
   const dir = realish(asked);
   const say = `--out ${inert(asked)}`;
   if (/^\/(?:var\/)?tmp(?:\/|$)/.test(dir)) {
-    throw new ClipRefusal(`${say}: not under ${dir.startsWith('/var') ? '/var/tmp' : '/tmp'}, which snap's ffmpeg cannot see; pick a folder under $HOME`);
+    throw new ClipRefusal(`${say} is under ${dir.startsWith('/var') ? '/var/tmp' : '/tmp'}, which snap's ffmpeg cannot see; pick a folder under $HOME`);
   }
   if (dir === home || !inside(dir, home)) {
     throw new ClipRefusal(`${say}: the clip goes in a folder under $HOME (${inert(home)}), where snap's ffmpeg can see it`);
   }
   if (path.relative(home, dir).split(path.sep).some((part) => part.startsWith('.'))) {
-    throw new ClipRefusal(`${say}: not in a hidden folder, which snap's ffmpeg cannot see; pick a plain folder under $HOME`);
+    throw new ClipRefusal(`${say} is in a hidden folder, which snap's ffmpeg cannot see; pick a plain folder under $HOME`);
   }
   if (o.repoPath && inside(dir, realish(path.resolve(o.repoPath)))) {
-    throw new ClipRefusal(`${say}: not inside the toured repository; pick a folder outside it`);
+    throw new ClipRefusal(`${say} is inside the toured repository; pick a folder outside it`);
   }
   return asked;
 }
