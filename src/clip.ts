@@ -28,6 +28,7 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { inert } from './inert.js';
+import { voiceCacheDir } from './voice.js';
 
 /** A refusal said to the reader as it is: one line, nothing written. */
 export class ClipRefusal extends Error {
@@ -375,14 +376,6 @@ function packageRoot(): string {
   return path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 }
 
-/**
- * T-72's voice cache, where `repo-tour tour --voice` writes each stop's master (`<key>/narration.wav`):
- * REPO_TOUR_VOICE_CACHE, else repo-tour's own `.cache/voice`. The same rule as the tour command's.
- */
-export function voiceCache(env: NodeJS.ProcessEnv = process.env): string {
-  return env.REPO_TOUR_VOICE_CACHE || path.join(packageRoot(), '.cache', 'voice');
-}
-
 const isFile = (p: string): boolean => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const isLink = (p: string): boolean => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
@@ -545,7 +538,8 @@ export function prepareClip(o: {
       + 'its own; pick a new or empty folder');
   }
   const keys = o.voiceFor ? null : readVoiceKeys(html);
-  const cache = keys ? (o.voiceCache ?? voiceCache()) : null;
+  // T-72's voice cache, where `tour --voice` writes each stop's master (`<key>/narration.wav`), by the tour's own rule
+  const cache = keys ? (o.voiceCache ?? voiceCacheDir()) : null;
   const masterOf = (stop: number): string | null => {
     if (o.voiceFor) return o.voiceFor(stop);
     const key = cache ? keys![stop - 1] : null;

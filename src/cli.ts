@@ -65,7 +65,7 @@ import { runPrFlow } from './prflow.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
-import { prepareClip, repoOfPage, spoken, findRecorder, runClip, voiceCache, ClipRefusal } from './clip.js';
+import { prepareClip, repoOfPage, spoken, findRecorder, runClip, ClipRefusal } from './clip.js';
 import { narrate as narrateStop } from './narrate.js';
 import {
   voiceStops, voiceLine, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
@@ -432,7 +432,7 @@ async function main(): Promise<void> {
       recorder = findRecorder();
       prep = prepareClip({
         page, stops: args.stops, out: args.out, fps: args.fps, width: args.width, repoName: repo.name, repoPath: repo.path,
-        voiceCache: voiceCache(),
+        voiceCache: voiceCacheDir(),
       });
     } catch (err) {
       if (!(err instanceof ClipRefusal)) throw err;
