@@ -68,7 +68,7 @@ function escapeHtml(s: string): string {
 }
 
 function embedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c');
+  return (JSON.stringify(value) ?? 'null').replace(/</g, '\\u003c');
 }
 
 /**
@@ -123,7 +123,7 @@ function liveReloadScript(): string {
 function freshnessScript(repoPath: string, builtAt: string): string {
   return `
 (function () {
-  var repo = ${JSON.stringify(repoPath)};
+  var repo = ${embedJson(repoPath)};
 
   // This script is inlined in <head> — the same place the skin script has to run so a
   // chosen skin never flashes — so there is no <body> to append to yet.
@@ -155,7 +155,7 @@ function freshnessScript(repoPath: string, builtAt: string): string {
         if (me.running) { state = 'building'; show('rebuilding this tour…'); return; }
 
         // A build finished that is newer than the page being read: offer it, do not take it.
-        if (state === 'building' && me.built && me.built.builtAt > ${JSON.stringify(builtAt)}) {
+        if (state === 'building' && me.built && me.built.builtAt > ${embedJson(builtAt)}) {
           state = 'ready';
           show('a newer tour is ready <button type="button" data-go>Show it</button>', 'ready');
           return;
@@ -1109,7 +1109,7 @@ function prTabScript(repoPath: string): string {
   var count = document.getElementById('prcount');
   if (!tab || !count) return;
   function poll() {
-    fetch('/api/prs?path=' + encodeURIComponent(${JSON.stringify(repoPath)}), { cache: 'no-store' })
+    fetch('/api/prs?path=' + encodeURIComponent(${embedJson(repoPath)}), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d && d.building && d.building.length) {

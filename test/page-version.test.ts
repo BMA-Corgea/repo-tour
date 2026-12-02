@@ -590,6 +590,10 @@ describe.concurrent('AC1: the walk never passes off what it cannot read as an un
       const vendor = path.join(under, 'vendor', 'askpanel.ts');
       fs.mkdirSync(path.dirname(vendor), { recursive: true });
       fs.renameSync(path.join(pkg, 'src', 'askpanel.ts'), vendor);
+      // the modules askpanel.ts imports go beside it, as a vendored module carries its own
+      for (const [, dep] of fs.readFileSync(vendor, 'utf8').matchAll(/from '\.\/([\w-]+)\.js'/g)) {
+        fs.copyFileSync(path.join(pkg, 'src', `${dep}.ts`), path.join(path.dirname(vendor), `${dep}.ts`));
+      }
       fs.symlinkSync(vendor, path.join(pkg, 'src', 'askpanel.ts'));
       await withDriver(rt, pkg, repo, under, (d) => d.send({ do: 'build' }));
 
