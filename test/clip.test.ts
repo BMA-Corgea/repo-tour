@@ -1,5 +1,5 @@
 /**
- * T-73 step 1: the parts of `repo-tour clip` that need neither T-71's play mode nor T-72's voice wiring.
+ * T-73: `repo-tour clip`, a stretch of a tour as an MP4 recorded by the motion kit's clip.mjs.
  *
  *   - `--stops`: 1-based and inclusive, as the page counts; a bad range is one line naming the tour's count.
  *   - The out folder: under $HOME, never /tmp, never a hidden folder, never the toured repository (snap's ffmpeg is
@@ -10,7 +10,10 @@
  *     headless Chromium over a stand-in page that has `__tour` and `__tourPlay` as T-71 plans them.
  *   - The command: refusals, a page without play mode, and the clip folder it prepares.
  *
- * The recording itself (the kit's clip.mjs driving the real `__tourPlay`) is step 2.
+ *   - Step 2a: the shim over a real built page (T-71's play mode as landed): the figure clip.mjs screenshots holds
+ *     the stage, the stop line and one caption, and keeps its size when clip.mjs shrinks the viewport to it; the
+ *     command hands the page to clip.mjs (a fake one here, through REPO_TOUR_CLIP) and says what it wrote.
+ *   - Opt-in, REPO_TOUR_REAL_CLIP=1: two stops of a built page through the real clip.mjs, decoded.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -21,8 +24,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, type Browser } from 'playwright-core';
 import {
   parseStops, outDir, readWav, writeWav, clipTimeline, joinVoice, clipShim, clipPage, readPlay, ClipRefusal,
+  recorderArgs, findRecorder, prepareClip,
   type ClipStop,
 } from '../src/clip.js';
+import { digest } from '../src/digest.js';
+import { renderRepoView } from '../src/repoview.js';
+import type { CodeStep } from '../src/codetour.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOME = os.homedir();
@@ -234,6 +241,16 @@ describe('readPlay: the page’s play timeline', () => {
     expect(readPlay('<html><script>window.__STEPS__ = [];</script></html>')).toBeNull();
     expect(readPlay('<html><script>window.__PLAY__ = {not json;</script></html>')).toBeNull();
   });
+  it('reads the page’s own timeline when the toured code says window.__PLAY__ too (a tour of repo-tour itself)', () => {
+    const play = [{ duration: 2, beats: [{ t: 0, text: 'the real one' }] }];
+    const forged = [{ duration: 99, beats: [{ t: 0, text: 'forged' }] }];
+    // a file of the toured repository, embedded as the page embeds it: < escaped, so it cannot close the script
+    const file = `// window.__PLAY__ = ${JSON.stringify(forged)};</script>\n<script>window.__PLAY__ = ${JSON.stringify(forged)};</script>`;
+    const repo = JSON.stringify({ files: [{ path: 'src/tourplay.ts', text: file }] }).replace(/</g, '\\u003c');
+    const page = `<html><script>window.__REPO__ = ${repo};</script>\n`
+      + `<script>window.__PLAY__ = ${JSON.stringify(play).replace(/</g, '\\u003c')};</script></html>`;
+    expect(readPlay(page)).toEqual(play);
+  });
 });
 
 // ------------------------------------------------------------------ the shim, headless
@@ -361,12 +378,183 @@ describe('clipShim: the tour as the kit’s player, in a headless Chromium', () 
   });
 });
 
+// ------------------------------------------------------------------ the shim over a real built page (T-71 as landed)
+
+const LINES = 160;
+const MARKUP_CAP = 'It writes <b>bold</b> & a <script>window.__xss=3</script> tag as plain text.';
+const realStop = (s: Partial<CodeStep> & { title: string }): CodeStep =>
+  ({ file: '', startLine: 0, endLine: 0, text: `About ${s.title}.`, ...s }) as CodeStep;
+const REAL_STEPS: CodeStep[] = [
+  realStop({ title: 'Main, the top', file: 'app/main.ts', startLine: 1, endLine: 4,
+    text: 'The main file starts the work. It hands each number on.' }),
+  realStop({ title: 'Deep in main', file: 'app/main.ts', startLine: 300, endLine: 305,
+    text: `The main file does the sums here. ${MARKUP_CAP} Then it hands each number to the helpers.` }),
+  realStop({ title: 'Into util', file: 'lib/util.ts', startLine: 400, endLine: 409,
+    text: 'The util file is the last stop. It ends the tour.' }),
+];
+
+/** A built tour page, as `repo-tour tour` writes it, over a small fixture repository. */
+async function builtPage(): Promise<{ dir: string; page: string }> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't73-real-'));
+  const body = (n: string): string =>
+    Array.from({ length: LINES }, (_, i) => `export function ${n}${i}(x: number): number {\n  return x + ${i};\n}`).join('\n');
+  for (const d of ['app', 'lib']) fs.mkdirSync(path.join(dir, d));
+  fs.writeFileSync(path.join(dir, 'app/main.ts'), `import { u0 } from '../lib/util';\n${body('m')}\n`);
+  fs.writeFileSync(path.join(dir, 'lib/util.ts'), `${body('u')}\n`);
+  const r = await digest(dir, { write: false });
+  const page = path.join(dir, 'tour.html');
+  fs.writeFileSync(page, renderRepoView(r, { steps: REAL_STEPS, itinerary: ['app/main.ts', 'lib/util.ts'] }));
+  return { dir, page };
+}
+
+describe('the shim over a real built tour page: what clip.mjs screenshots', () => {
+  let browser: Browser;
+  let built: { dir: string; page: string };
+  let html = '';
+  beforeAll(async () => {
+    built = await builtPage();
+    html = fs.readFileSync(built.page, 'utf8');
+    browser = await chromium.launch({ headless: true });
+  }, 120_000);
+  afterAll(async () => {
+    await browser?.close();
+    if (built?.dir.startsWith(os.tmpdir() + path.sep)) fs.rmSync(built.dir, { recursive: true, force: true });
+  });
+
+  /** The clip page for stops 2-3, opened as clip.mjs opens it: 960 wide, 900 tall, reduced motion, no network. */
+  async function openClip(width = 960) {
+    const play = readPlay(html)!;
+    expect(play, 'the built page has play mode').not.toBeNull();
+    const stops: ClipStop[] = play.slice(1, 3).map((p, k) => ({ stop: 2 + k, duration: p.duration, beats: p.beats, master: null }));
+    const tl = clipTimeline(stops);
+    const file = path.join(scratch, `real-${Math.random().toString(36).slice(2)}.html`);
+    fs.writeFileSync(file, clipPage(html, clipShim(play.length, tl, false)));
+    const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, reducedMotion: 'reduce' });
+    const left: string[] = [];
+    await ctx.route('**/*', (r) => (/^(file|data|blob):/.test(r.request().url()) ? r.continue() : (left.push(r.request().url()), r.abort())));
+    const page = await ctx.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(pathToFileURL(file).href);
+    await page.waitForFunction(() => !!(window as any).MotionKit?.players['tour-clip'], null, { timeout: 5000 });
+    // what clip.mjs does before its first frame: pause, hide the bar, pin the figure top left at the width
+    await page.evaluate((W) => {
+      const p = (window as any).MotionKit.players['tour-clip'], host = document.getElementById('tour-clip')!;
+      p.pause();
+      (host.querySelector('.mk-bar') as HTMLElement).style.display = 'none';
+      Object.assign(host.style, { position: 'fixed', left: '0', top: '0', width: W + 'px', margin: '0', zIndex: '2147483647' });
+    }, width);
+    return { page, ctx, errors, left, tl };
+  }
+
+  const look = (page: import('playwright-core').Page, t: number) => page.evaluate(async (tt) => {
+    await (window as any).MotionKit.players['tour-clip'].seek(tt);
+    const fig = document.getElementById('tour-clip')!;
+    const box = (el: Element | null) => { if (!el) return null; const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, h: r.height, w: r.width }; };
+    const visible = (el: Element | null) => !!el && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0;
+    const code = document.querySelector('#tour-clip .code');
+    const hit = document.querySelector('#tour-clip tr.hit');
+    return {
+      stopLine: document.querySelector('#tour-clip .tc-stop')?.textContent ?? null,
+      cap: document.querySelector('#tour-clip .mk-cap')!.textContent,
+      caps: [...fig.querySelectorAll('*')].filter((e) => visible(e) && e.childElementCount === 0
+        && (e.textContent ?? '').length > 20 && document.querySelector('#tour-clip .mk-cap')!.textContent === e.textContent).length,
+      playRegion: visible(fig.querySelector('.tplay')),
+      crumb: document.getElementById('crumb')!.textContent,
+      state: (window as any).__tourPlay.state(),
+      fig: box(fig), code: box(code), hit: box(hit),
+    };
+  }, t);
+
+  it('seeks into stop 2: the stage shows stop 2’s lines, the stop line names it, and its caption shows once, as text', async () => {
+    const { page, ctx, errors, left, tl } = await openClip();
+    const a = await look(page, 0.2);
+    expect(a.state.stop).toBe(1);                         // 0-based on the page: stop 2
+    expect(a.stopLine).toBe('Stop 2 of 3 · Deep in main');
+    expect(a.crumb).toMatch(/main\.ts/);
+    expect(a.cap).toBe(tl.beats[0]!.text);
+    // the stop's highlighted lines are in view inside the figure
+    expect(a.hit, 'stop 2 marks its lines').not.toBeNull();
+    expect(a.hit!.top).toBeGreaterThanOrEqual(a.code!.top);
+    expect(a.hit!.bottom).toBeLessThanOrEqual(a.code!.bottom);
+    // the caption beat that carries markup shows it as text, not as markup
+    const markupBeat = tl.beats.find((b) => b.text.includes('<b>bold</b>'))!;
+    const m = await look(page, markupBeat.t + 0.01);
+    expect(m.cap).toBe(markupBeat.text);
+    expect(await page.evaluate(() => document.querySelectorAll('#tour-clip .mk-cap b, #tour-clip .mk-cap script').length)).toBe(0);
+    expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+    // the last stop: the cut lands on stop 3
+    const z = await look(page, tl.duration - 0.05);
+    expect(z.state.stop).toBe(2);
+    expect(z.stopLine).toBe('Stop 3 of 3 · Into util');
+    expect(errors).toEqual([]);
+    expect(left).toEqual([]);
+    await ctx.close();
+  });
+
+  it('shows one caption: play mode’s own Play button and caption are not in the figure', async () => {
+    const { page, ctx } = await openClip();
+    const a = await look(page, 0.2);
+    expect(a.playRegion).toBe(false);
+    expect(a.caps).toBe(1);
+    await ctx.close();
+  });
+
+  it('keeps its size when clip.mjs shrinks the viewport to the figure, and fits a 1080p frame at 2x', async () => {
+    const { page, ctx } = await openClip();
+    const a = await look(page, 0.2);
+    // clip.mjs sizes the window to the figure and screenshots that box: the figure must still fill it
+    await page.setViewportSize({ width: 960, height: Math.ceil(a.fig!.h) });
+    const b = await look(page, 0.2);
+    expect(b.fig!.h).toBe(a.fig!.h);
+    expect(b.fig!.top).toBe(0);
+    expect(b.hit!.bottom).toBeLessThanOrEqual(b.code!.bottom);
+    expect(a.fig!.h * 2, 'a phone plays 1080p at H.264 level 4').toBeLessThanOrEqual(1080);
+    await ctx.close();
+  });
+});
+
 // ------------------------------------------------------------------ the command
 
-function cli(args: string[]): { code: number | null; out: string; err: string } {
+/**
+ * A stand-in for the kit's clip.mjs: it records how it was called (argv, PW_DIR, whether playwright-core resolves
+ * from PW_DIR) in <out>/fake-call.json, then acts out FAKE_CLIP_EXIT: 0 writes the three files with clip.json's
+ * paths relative to <out>, as the kit does; 1 is a failed check; 2 is a page that never mounted.
+ */
+const FAKE_CLIP = `import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+const argv = process.argv.slice(2);
+const out = argv[1];
+let pw = null;
+try { pw = createRequire(path.join(process.env.PW_DIR || '/nowhere', 'x.js')).resolve('playwright-core/package.json'); } catch {}
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, 'fake-call.json'), JSON.stringify({ argv, PW_DIR: process.env.PW_DIR || null, pw }));
+const code = Number(process.env.FAKE_CLIP_EXIT || 0);
+if (code === 0) {
+  fs.writeFileSync(path.join(out, 'clip.mp4'), 'mp4');
+  fs.writeFileSync(path.join(out, 'clip-sheet.png'), 'png');
+  fs.writeFileSync(path.join(out, 'clip.json'), JSON.stringify({ clip: 'clip.mp4', sheet: 'clip-sheet.png', page: 'clip-page.html',
+    frames: 83, size: '1920x1060', video_s: 5.533, decode: 'clean', checks: 'ok' }));
+  console.log('clip: ok  ' + path.join(out, 'clip.mp4'));
+} else if (code === 1) {
+  console.log('clip: FAIL (frames kept in ' + path.join(out, 'clip-frames') + ')');
+  console.log('  - decode is not clean: \\x1b[31mboom');
+} else {
+  console.error('clip: no scene #tour-clip mounted on ' + argv[0] + '. The page said:\\n  error: clip: this page has no play mode');
+}
+process.exit(code);
+`;
+let fakeClip = '';
+beforeAll(() => {
+  fakeClip = path.join(scratch, 'fake-clip.mjs');
+  fs.writeFileSync(fakeClip, FAKE_CLIP);
+});
+
+function cli(args: string[], env: Record<string, string> = {}): { code: number | null; out: string; err: string } {
   const tsx = pathToFileURL(path.join(ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
   const r = spawnSync(process.execPath, ['--import', tsx, path.join(ROOT, 'src/cli.ts'), ...args], {
-    cwd: ROOT, encoding: 'utf8', timeout: 60_000,
+    cwd: ROOT, encoding: 'utf8', timeout: 60_000, env: { ...process.env, REPO_TOUR_CLIP: fakeClip, ...env },
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
@@ -424,6 +612,7 @@ describe('repo-tour clip', () => {
     const out = path.join(homeScratch, 'range');
     const r = cli(['clip', page, '--stops', '2-3', '--out', out, '--fps', '12', '--width', '800']);
     expect(r.code, r.err).toBe(0);
+    expect(r.out).not.toMatch(/not yet/);
     const html = fs.readFileSync(path.join(out, 'clip-page.html'), 'utf8');
     expect(html).toContain('window.MotionKit.players["tour-clip"] = player');
     expect(html).toContain('Two, later.');
@@ -439,4 +628,90 @@ describe('repo-tour clip', () => {
     expect(cli(['clip', page, '--fps', '5', '--out', path.join(homeScratch, 'f')]).err).toMatch(/--fps 5: between 10 and 60/);
     expect(cli(['clip', page, '--width', '90000', '--out', path.join(homeScratch, 'w')]).err).toMatch(/--width 90000: between 320 and 1920/);
   });
+
+  it('hands the clip page to the kit’s clip.mjs: the scene, the fps, the width, playwright-core, and no --motion', () => {
+    const page = path.join(scratch, 'play.html'); fs.writeFileSync(page, playPage());
+    const out = path.join(homeScratch, 'handed');
+    const r = cli(['clip', page, '--stops', '1-2', '--out', out, '--fps', '12', '--width', '800']);
+    expect(r.code, r.err).toBe(0);
+    const call = JSON.parse(fs.readFileSync(path.join(out, 'fake-call.json'), 'utf8'));
+    expect(call.argv).toEqual([path.join(out, 'clip-page.html'), out, '--scene', 'tour-clip', '--fps', '12', '--width', '800']);
+    expect(call.pw, 'PW_DIR leads clip.mjs to repo-tour’s own playwright-core').toMatch(/playwright-core[\\/]package\.json$/);
+    // what it wrote, as paths a reader can open, and how long it took
+    expect(r.out).toContain(`clip               ${path.join(out, 'clip.mp4')}`);
+    expect(r.out).toContain(`contact sheet      ${path.join(out, 'clip-sheet.png')}`);
+    expect(r.out).toContain(`check              ${path.join(out, 'clip.json')}`);
+    expect(r.out).toMatch(/recorded\s+83 frames, 1920x1060, 5\.5 s; decoded clean, in \d/);
+  });
+
+  it('says in one line when the kit’s clip.mjs is not there, before it writes anything', () => {
+    const page = path.join(scratch, 'play.html'); fs.writeFileSync(page, playPage());
+    const out = path.join(homeScratch, 'norecorder');
+    const r = cli(['clip', page, '--out', out], { REPO_TOUR_CLIP: path.join(homeScratch, 'no-such-clip.mjs') });
+    expect(r.code).toBe(2);
+    expect(r.err.trim().split('\n')).toHaveLength(1);
+    expect(r.err).toMatch(/^repo-tour clip: no recorder: .*no-such-clip\.mjs.*motion kit/);
+    expect(fs.existsSync(out)).toBe(false);
+  });
+
+  it('says plainly when the recording fails its check (exit 1) or cannot run (exit 2), the kit’s words inert', () => {
+    const page = path.join(scratch, 'play.html'); fs.writeFileSync(page, playPage());
+    const f = cli(['clip', page, '--out', path.join(homeScratch, 'fails')], { FAKE_CLIP_EXIT: '1' });
+    expect(f.code).toBe(1);
+    expect(f.err).toMatch(/^repo-tour clip: the recording failed its check/m);
+    expect(f.err).toMatch(/decode is not clean/);
+    expect(f.err).not.toContain('\x1b');
+    const c = cli(['clip', page, '--out', path.join(homeScratch, 'cannot')], { FAKE_CLIP_EXIT: '2' });
+    expect(c.code).toBe(2);
+    expect(c.err).toMatch(/^repo-tour clip: the recorder could not run/m);
+    expect(c.err).toMatch(/this page has no play mode/);
+  });
+});
+
+describe('recorderArgs and findRecorder', () => {
+  it('passes --narration only when the clip has a voice, and never --motion (stop changes are cuts: D-5e20f1f4)', () => {
+    const out = path.join(homeScratch, 'args');
+    const base = { clipPage: path.join(out, 'clip-page.html'), out, joined: null } as any;
+    expect(recorderArgs(base, 15, 960)).toEqual([base.clipPage, out, '--scene', 'tour-clip', '--fps', '15', '--width', '960']);
+    const voiced = { ...base, joined: { timings: path.join(out, 'voice', 'timings.json') } };
+    expect(recorderArgs(voiced, 15, 960)).toEqual([base.clipPage, out, '--scene', 'tour-clip', '--fps', '15', '--width', '960',
+      '--narration', path.join(out, 'voice')]);
+    expect(recorderArgs(voiced, 15, 960)).not.toContain('--motion');
+  });
+  it('finds clip.mjs at REPO_TOUR_CLIP, else in the installed motion kit', () => {
+    expect(findRecorder({ REPO_TOUR_CLIP: fakeClip }, HOME)).toBe(fakeClip);
+    const kit = path.join(homeScratch, 'kit-home');
+    fs.mkdirSync(path.join(kit, '.claude/skills/motion-kit/reference'), { recursive: true });
+    fs.writeFileSync(path.join(kit, '.claude/skills/motion-kit/reference/clip.mjs'), '');
+    expect(findRecorder({}, kit)).toBe(path.join(kit, '.claude/skills/motion-kit/reference/clip.mjs'));
+    expect(() => findRecorder({}, path.join(homeScratch, 'empty-home'))).toThrow(ClipRefusal);
+  });
+});
+
+/**
+ * Opt-in (REPO_TOUR_REAL_CLIP=1): two stops of a built page through the real clip.mjs at 10 fps, under $HOME. Slow
+ * (a Chromium and an ffmpeg); run it under the machine's cpu lock: flock ~/.cache/motion-kit/cpu.lock nice -n 19.
+ */
+describe.skipIf(process.env.REPO_TOUR_REAL_CLIP !== '1')('repo-tour clip through the real clip.mjs', () => {
+  it('records two stops of a built tour into an MP4 that decodes clean, with its contact sheet', async () => {
+    const built = await builtPage();
+    try {
+      const out = path.join(homeScratch, 'real');
+      const kit = findRecorder(process.env, HOME);
+      const r = cli(['clip', built.page, '--stops', '2-3', '--out', out, '--fps', '10'], { REPO_TOUR_CLIP: kit });
+      expect(r.code, r.out + r.err).toBe(0);
+      const report = JSON.parse(fs.readFileSync(path.join(out, 'clip.json'), 'utf8'));
+      expect(report).toMatchObject({ decode: 'clean', checks: 'ok', scene: 'tour-clip', fps: 10 });
+      const tl = prepareClip({ page: built.page, stops: '2-3', out: path.join(homeScratch, 'real-again'), fps: 10, width: 960,
+        repoName: 'x', repoPath: null }).timeline;
+      expect(report.frames).toBe(Math.ceil(tl.duration * 10 - 1e-9) + 1);
+      expect(fs.statSync(path.join(out, 'clip.mp4')).size).toBeGreaterThan(1000);
+      expect(fs.statSync(path.join(out, 'clip-sheet.png')).size).toBeGreaterThan(1000);
+      const [w, h] = String(report.size).split('x').map(Number);
+      expect(w).toBe(1920);
+      expect(h).toBeLessThanOrEqual(1080);
+    } finally {
+      if (built.dir.startsWith(os.tmpdir() + path.sep)) fs.rmSync(built.dir, { recursive: true, force: true });
+    }
+  }, 600_000);
 });
