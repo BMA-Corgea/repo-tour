@@ -406,6 +406,24 @@ for (const reduced of [false, true]) {
       expect(errors).toEqual([]);
       await ctx.close();
     }, 60_000);
+
+    it('paused from outside, with frames running before the browser delivers the pause event: play still pauses', async () => {
+      const { ctx, page, errors } = await openTour(reduced);
+      await pressPlay(page);
+      await until(page, '(() => { const a = document.getElementById("tvoice"); return !a.paused && a.currentTime > 1; })()');
+      // the page's own pause listener never hears it: the frame loop alone must see the voice was stopped from outside
+      await page.evaluate(() => {
+        const a = document.getElementById('tvoice') as HTMLAudioElement;
+        a.addEventListener('pause', (e) => e.stopImmediatePropagation(), true);
+        a.pause();
+      });
+      await page.waitForTimeout(600);
+      const held = await sample(page);
+      expect(held.sounding, 'the voice started again on its own').toBe(false);
+      expect(held.playing).toBe(false);
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }, 60_000);
   });
 }
 
