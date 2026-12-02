@@ -512,6 +512,21 @@ describe('the shim over a real built tour page: what clip.mjs screenshots', () =
     expect(a.fig!.h * 2, 'a phone plays 1080p at H.264 level 4').toBeLessThanOrEqual(1080);
     await ctx.close();
   });
+
+  it('is as tall when clip.mjs measures it (seek(0) not yet settled) as in every frame: no caption line cut off', async () => {
+    const { page, ctx } = await openClip();
+    // clip.mjs measures the figure in the same task as p.seek(0), without waiting for it (the kit at 87ac3bc)
+    const measured = await page.evaluate(() => {
+      const p = (window as any).MotionKit.players['tour-clip'];
+      p.seek(0);
+      return document.getElementById('tour-clip')!.getBoundingClientRect().height;
+    });
+    for (const t of [0, 0.2, 9]) {
+      const f = await look(page, t);
+      expect(f.fig!.h, `the figure at ${t} s against the height clip.mjs took`).toBeLessThanOrEqual(Math.ceil(measured));
+    }
+    await ctx.close();
+  });
 });
 
 // ------------------------------------------------------------------ the command
