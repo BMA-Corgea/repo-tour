@@ -188,6 +188,12 @@ for (const reduced of [false, true]) {
       expect(s.on).toBe(false);
       expect(await page.locator('#tplaybtn').isVisible(), 'the Play control is not visible').toBe(true);
       expect(await page.locator('#tcap').getAttribute('aria-live'), 'the caption is not aria-live="polite"').toBe('polite');
+      // a live region must exist before its first words arrive, or the first caption goes unannounced
+      const live = await page.evaluate(() => {
+        const c = document.getElementById('tcap')!;
+        return { display: getComputedStyle(c).display, visibility: getComputedStyle(c).visibility, rects: c.getClientRects().length };
+      });
+      expect(live, 'the caption\'s live region is not rendered before Play').toEqual({ display: 'block', visibility: 'visible', rects: 1 });
       expect(await animating(page), 'something animates on a page nobody touched').toBe(0);
       expect(errors).toEqual([]);
       await ctx.close();
@@ -434,9 +440,39 @@ for (const reduced of [false, true]) {
       const b = await state(page);
       expect([b.t, b.running], 'the clock kept running off screen').toEqual([a.t, false]);
       expect(b.playing, 'going off screen should hold play, not stop it').toBe(true);
-      await page.evaluate(() => window.scrollTo(0, 0));
+      // back to where the reader pressed Play: the play region on screen again
+      await page.evaluate(() => document.getElementById('tplay')!.scrollIntoView({ block: 'end' }));
       await page.waitForFunction((t0) => (window as any).__tourPlay.state().t > t0, a.t, { timeout: 5000 })
         .catch(() => { throw new Error('play did not run on when the reader scrolled back'); });
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }, 60_000);
+
+    it('writing a note or a question pauses play, so it stays on the stop the reader is writing about', async () => {
+      const { ctx, page, errors } = await openTour(reduced);
+      await pressPlay(page);
+      await page.evaluate(() => { (window as any).__tourPlay.rate = 12; return (window as any).__tourPlay.seek(2, 0); });
+      // "+ Note on this stop" anchors the note and puts the cursor in the note box
+      await page.locator('#gnote').click();
+      await page.keyboard.type('Check this first');
+      await page.waitForTimeout(1500);
+      const a = await state(page);
+      expect([a.playing, a.stop, await tourIndex(page)], 'play moved on while the reader wrote a note').toEqual([false, 2, 2]);
+      expect(await page.locator('#notes').innerText(), 'the note lost its stop').toContain('from stop 3');
+      // play again, then the Ask box: typing a question pauses it too
+      await pressPlay(page);
+      expect((await state(page)).playing).toBe(true);
+      await page.locator('#tab-ask').click();
+      await page.locator('#askinput').click();
+      await page.keyboard.type('Why here?');
+      await page.waitForTimeout(1500);
+      const b = await state(page);
+      expect([b.playing, b.stop], 'play moved on while the reader wrote a question').toEqual([false, 2]);
+      // a click on a line number anchors a note to those lines: that pauses play as well
+      await pressPlay(page);
+      await page.locator('#code td.gut').first().click();
+      await page.waitForTimeout(1500);
+      expect([(await state(page)).playing, await tourIndex(page)], 'play moved on from the lines the reader picked').toEqual([false, 2]);
       expect(errors).toEqual([]);
       await ctx.close();
     }, 60_000);
@@ -470,6 +506,65 @@ for (const reduced of [false, true]) {
     }, 60_000);
   });
 }
+
+describe('T-71: the play region in the page', () => {
+  it('the Play control stays put while the tour runs, and the play region never covers the code', async () => {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 390, height: 844 }]) {
+      const { ctx, page, errors } = await openTour(true, viewport);
+      const where = () => page.evaluate(() => {
+        const r = (id: string) => { const e = document.getElementById(id)!; const b = e.getBoundingClientRect(); return { top: b.top + scrollY, bottom: b.bottom + scrollY, h: b.height }; };
+        const code = document.getElementById('codepanel')!.style.display !== 'none' ? r('codepanel') : null;
+        const arch = document.getElementById('archpanel')!.classList.contains('on') ? r('archpanel') : null;
+        return { btn: r('tplaybtn'), region: r('tplay'), code, arch };
+      });
+      const seen: { label: string; btn: number; x: number }[] = [];
+      const look = async (label: string) => {
+        const w = await where();
+        const bx = await page.evaluate(() => document.getElementById('tplaybtn')!.getBoundingClientRect().left);
+        seen.push({ label, btn: Math.round(w.btn.top), x: Math.round(bx) });
+        for (const panel of [w.code, w.arch]) {
+          if (panel) expect(w.region.top, `${viewport.width}x${viewport.height} ${label}: the play region covers the stage`).toBeGreaterThanOrEqual(panel.bottom - 0.5);
+        }
+      };
+      await look('idle');
+      await pressPlay(page);
+      await page.evaluate(() => (window as any).__tourPlay.pause());
+      await look('pressed');
+      const tl = await timeline(page);
+      for (let n = 0; n < tl.length; n++) {
+        for (const b of tl[n].beats) {
+          await page.evaluate(([s, t]) => (window as any).__tourPlay.seek(s, t), [n, b.t + 0.01] as const);
+          await look(`stop ${n} beat at ${b.t}`);
+        }
+      }
+      const ys = new Set(seen.map((s) => `${s.btn},${s.x}`));
+      expect(ys.size, `${viewport.width}x${viewport.height}: the Play control moved: ${JSON.stringify(seen)}`).toBe(1);
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+  }, 120_000);
+
+  it('a page with no stops has no Play control to press, and play never claims to be playing', async () => {
+    const r = await digest(dir, { write: false });
+    const empty = path.join(dir, 'empty.html');
+    fs.writeFileSync(empty, renderRepoView(r, { steps: [], itinerary: [], architecture: ARCH }));
+    const ctx = await browser.newContext();
+    await ctx.setOffline(true);
+    const page = await ctx.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(pathToFileURL(empty).href);
+    const hasPlay = await page.evaluate(() => !!(window as any).__tourPlay);
+    if (hasPlay) {
+      expect(await page.locator('#tplaybtn').isVisible(), 'a Play control shows on a tour with no stops').toBe(false);
+      await page.evaluate(() => (window as any).__tourPlay.play());
+      await page.waitForTimeout(200);
+      expect((await state(page)).playing, 'play says it is playing a tour with no stops').toBe(false);
+    }
+    expect(errors).toEqual([]);
+    await ctx.close();
+  }, 60_000);
+});
 
 describe('T-71: play mode, both settings', () => {
   it('the end frame is the same with motion and under reduced motion; nothing left the machine', () => {

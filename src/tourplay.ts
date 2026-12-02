@@ -26,6 +26,16 @@
  * to one: `t` = the voice's beats[i].start minus the stop's start, `duration` = the voice's
  * length.
  *
+ * THE EVENT PLAY FOLLOWS. Besides T-70's seam, the tour page fires one event of its own (in
+ * `src/repoview.ts`, `show()` and `stop()`):
+ *   document 'tour:stop'  { index }   at the moment the tour starts to move to stop `index`,
+ *                                      whoever asked (play, Back, Next, a chapter, a key); -1 when
+ *                                      the reader leaves the tour (End tour, Escape).
+ * It fires before the move's `tour:rest`. Play starts a stop's clock on it and ends on -1.
+ *
+ * A reader who starts to write (a text box gets focus: a note, a question) pauses play, so a note
+ * or a question is filed against the stop the reader was looking at.
+ *
  * Text from the toured repository or the model reaches the page only through textContent.
  */
 
@@ -43,55 +53,157 @@ export interface StopTimeline {
 
 /**
  * Reading-speed timing. A beat is held for 1.2 s plus 0.3 s a word (about 200 words a minute,
- * with a moment to look up), never less than 2.2 s and never more than 7 s. A beat is about 120
- * characters at most (two short subtitle lines), and a stop has 1 to 6 beats.
+ * with a moment to look up), never less than 2.2 s; the word rule stops at 7 s. A beat is also
+ * never shown faster than 15 characters a second, counting a wide (CJK) character as two, so a
+ * beat of long file names, a long token or Chinese text is held by its characters, past 7 s if
+ * it needs it. A beat is about 120 characters at most (two short subtitle lines); a stop has 1 to
+ * 6 beats. A long sentence is cut at a clause, and never so that either side is under 24
+ * characters.
  */
-export const BEAT_TIMING = { baseS: 1.2, perWordS: 0.3, floorS: 2.2, ceilingS: 7, maxChars: 120, maxBeats: 6 } as const;
+export const BEAT_TIMING = {
+  baseS: 1.2, perWordS: 0.3, floorS: 2.2, ceilingS: 7, charsPerS: 15,
+  maxChars: 120, minPieceChars: 24, maxBeats: 6,
+} as const;
 
 const words = (s: string): number => s.split(/\s+/).filter(Boolean).length;
 
-/** How long a beat is held on screen, in seconds. */
-export function holdFor(text: string): number {
-  const { baseS, perWordS, floorS, ceilingS } = BEAT_TIMING;
-  return Math.min(ceilingS, Math.max(floorS, baseS + perWordS * words(text)));
+/** East Asian wide characters (CJK ideographs, kana, hangul, full-width forms): read as two. */
+const WIDE = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA960-\uA97F\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFD}]/u;
+
+/** A text's reading width: one per character, two per wide (CJK) character. */
+export function textWidth(s: string): number {
+  let w = 0;
+  for (const ch of s) w += WIDE.test(ch) ? 2 : 1;
+  return w;
 }
 
-/** Splits a piece at the clause break nearest its middle, until each part fits. */
-function splitLong(s: string, max: number): string[] {
-  if (s.length <= max) return [s];
-  const breaks: number[] = [];
-  const re = /(?:[,;:]|\s[—–-])\s/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s))) breaks.push(m.index + m[0].length);
-  if (!breaks.length) return [s];
-  const mid = s.length / 2;
-  const at = breaks.reduce((a, b) => (Math.abs(b - mid) < Math.abs(a - mid) ? b : a));
-  const head = s.slice(0, at).trim(), tail = s.slice(at).trim();
-  if (!head || !tail) return [s];
-  return [...splitLong(head, max), ...splitLong(tail, max)];
+/** How long a beat is held on screen, in seconds. */
+export function holdFor(text: string): number {
+  const { baseS, perWordS, floorS, ceilingS, charsPerS } = BEAT_TIMING;
+  return Math.max(floorS, Math.min(ceilingS, baseS + perWordS * words(text)), textWidth(text) / charsPerS);
+}
+
+/** A piece of the text, and what stood between it and the piece before it in the text (' ' or ''). */
+interface Piece { text: string; sep: string }
+
+/** Words before a full stop that do not end a sentence. "etc." and "no." often do, so they are not here. */
+const ABBREVIATIONS = new Set(['e.g', 'i.e', 'cf', 'vs', 'viz', 'mr', 'mrs', 'ms', 'dr', 'fig', 'eq', 'approx', 'incl', 'al', 'ca']);
+const CLOSERS = '"\'”’)]}»」』）';
+const OPENERS = '"\'“‘([{`<&*_«「『（';
+const CJK_ENDS = '。！？';
+
+/** Cuts a text into pieces at the given positions; each piece trimmed, each knowing its separator. */
+function cutAt(s: string, cuts: number[]): Piece[] {
+  const out: Piece[] = [];
+  let from = 0;
+  for (const at of [...cuts, s.length]) {
+    const text = s.slice(from, at).trim();
+    const spaced = /^\s/.test(s.slice(from, at)) || /\s$/.test(s.slice(0, from));
+    if (text) out.push({ text, sep: out.length && spaced ? ' ' : '' });
+    from = at;
+  }
+  return out;
+}
+
+/** Where sentences end: . ! ? … before a space and a capital or a digit (not after an abbreviation or an initial); 。！？ anywhere. */
+function sentenceCuts(s: string): number[] {
+  const cuts: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i] ?? '';
+    const cjk = CJK_ENDS.includes(c);
+    if (!cjk && !'.!?…'.includes(c)) continue;
+    let j = i + 1;
+    while (j < s.length && CLOSERS.includes(s[j] ?? '')) j++;
+    if (j >= s.length) break;
+    if (cjk) { cuts.push(j); continue; }
+    if (s[j] !== ' ') continue;
+    let k = j + 1;
+    while (k < s.length && OPENERS.includes(s[k] ?? '')) k++;
+    const next = s[k] ?? '';
+    if (!/[A-Z0-9]/.test(next) && !WIDE.test(next)) continue;
+    if (c === '.') {
+      let w = i;
+      while (w > 0 && /[A-Za-z.]/.test(s[w - 1] ?? '')) w--;
+      const token = s.slice(w, i).replace(/\.+$/, '');
+      if (ABBREVIATIONS.has(token.toLowerCase())) continue;
+      if (/^[A-Za-z]$/.test(token) && (w === 0 || s[w - 1] === ' ')) continue;   // an initial: "J. Smith"
+    }
+    cuts.push(j);
+  }
+  return cuts;
+}
+
+/**
+ * Splits a piece that is too long to read as one beat. It cuts at the clause break nearest the
+ * middle: after , ; : and their CJK forms, or before a spaced dash, so the dash opens the next
+ * beat. A break outside brackets and quotes is taken first. Neither side may be under
+ * minPieceChars, so a lead-in ("The author says:") stays with what it leads into. With no clause
+ * to cut at, it cuts at the space nearest the middle, and a long run with no space (a token, CJK
+ * text) is cut in the middle.
+ */
+function splitLong(p: Piece): Piece[] {
+  const { maxChars, minPieceChars } = BEAT_TIMING;
+  const s = p.text;
+  const total = textWidth(s);
+  if (total <= maxChars) return [p];
+  const chars = Array.from(s);
+  const cands: { at: number; w: number; top: boolean; space: boolean }[] = [];
+  let depth = 0, straight = false, w = 0, at = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i] ?? '', next = chars[i + 1] ?? '', after = chars[i + 2] ?? '';
+    const top = depth === 0 && !straight;
+    if (',;:'.includes(c) && next === ' ') cands.push({ at: at + c.length, w: w + 1, top, space: false });
+    else if ('，；：、'.includes(c)) cands.push({ at: at + c.length, w: w + 2, top, space: false });
+    else if (c === ' ' && '—–-'.includes(next) && after === ' ') cands.push({ at, w, top, space: false });
+    else if (c === ' ') cands.push({ at, w, top, space: true });
+    if ('([{“«「『（'.includes(c)) depth++;
+    else if (')]}”»」』）'.includes(c)) depth = Math.max(0, depth - 1);
+    else if (c === '"') straight = !straight;
+    w += WIDE.test(c) ? 2 : 1;
+    at += c.length;
+  }
+  const fits = (c: { w: number }): boolean => c.w >= minPieceChars && total - c.w >= minPieceChars;
+  const nearest = (list: typeof cands): (typeof cands)[number] | undefined =>
+    list.filter(fits).sort((a, b) => Math.abs(a.w - total / 2) - Math.abs(b.w - total / 2))[0];
+  const pick = nearest(cands.filter((c) => !c.space && c.top)) ?? nearest(cands.filter((c) => !c.space)) ??
+    nearest(cands.filter((c) => c.space));
+  let pos = pick?.at ?? 0;
+  if (!pick) {
+    // no break at all: cut in the middle, on a character boundary
+    let half = 0;
+    for (const c of chars) { if (half >= total / 2) break; half += WIDE.test(c) ? 2 : 1; pos += c.length; }
+  }
+  const [head, tail] = cutAt(s, [pos]);
+  if (!head || !tail) return [p];
+  return [...splitLong({ text: head.text, sep: p.sep }), ...splitLong(tail)];
 }
 
 /** A stop's text cut into caption pieces: sentences, long ones cut at a clause, short ones joined. */
 export function captionTexts(text: string): string[] {
+  return captionPieces(text).map((p) => p.text);
+}
+
+function captionPieces(text: string): Piece[] {
   const { maxChars, maxBeats } = BEAT_TIMING;
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!flat) return [];
-  const sentences = flat.split(/(?<=[.!?…]["'”’)\]]*)\s+(?=["'“‘(\[`<&*_]?[A-Z0-9])/);
-  const pieces = sentences.flatMap((s) => splitLong(s, maxChars));
+  const pieces = cutAt(flat, sentenceCuts(flat)).flatMap(splitLong);
+  const width = (a: Piece, b: Piece): number => textWidth(a.text) + b.sep.length + textWidth(b.text);
+  const join = (a: Piece, b: Piece): Piece => ({ text: a.text + b.sep + b.text, sep: a.sep });
   // join a short piece to its neighbour while the two still make one short beat
-  const joined: string[] = [];
+  const joined: Piece[] = [];
   for (const p of pieces) {
     const last = joined[joined.length - 1];
-    if (last !== undefined && last.length + 1 + p.length <= maxChars && (last.length < 50 || p.length < 50)) {
-      joined[joined.length - 1] = `${last} ${p}`;
+    if (last !== undefined && width(last, p) <= maxChars && (textWidth(last.text) < 50 || textWidth(p.text) < 50)) {
+      joined[joined.length - 1] = join(last, p);
     } else joined.push(p);
   }
-  // at most maxBeats: merge the neighbouring pair that makes the shortest beat
+  // at most maxBeats: merge the neighbouring pair that makes the shortest beat (held by its length)
   while (joined.length > maxBeats) {
-    const pair = (i: number): number => (joined[i] ?? '').length + (joined[i + 1] ?? '').length;
+    const pair = (i: number): number => width(joined[i] as Piece, joined[i + 1] as Piece);
     let best = 0;
     for (let i = 1; i < joined.length - 1; i++) if (pair(i) < pair(best)) best = i;
-    joined.splice(best, 2, `${joined[best] ?? ''} ${joined[best + 1] ?? ''}`);
+    joined.splice(best, 2, join(joined[best] as Piece, joined[best + 1] as Piece));
   }
   return joined;
 }
@@ -115,16 +227,29 @@ export function playTimeline(steps: ReadonlyArray<{ title?: string; text?: strin
   return steps.map((s) => captionBeats(s.summary || s.text || '', s.title || ''));
 }
 
-/** The play region: under the stage, and stuck to the bottom of the window when the stage is taller. */
+/**
+ * The play region, under the stage (#stage: the code pane or the diagram, then this region).
+ * The stage's first row has one fixed height whichever panel shows, and the code pane and the
+ * diagram are made short enough to fit in it, so the region sits in the same place on every
+ * stop, under the code, never over it. The caption keeps room for three lines and is always
+ * rendered, so its live region exists before the first words arrive; a longer caption grows the
+ * region downwards, and the button, at its top, stays put.
+ */
 export const TOUR_PLAY_CSS = `
-.tplay { position:sticky; bottom:0; z-index:3; display:flex; align-items:flex-start; gap:12px;
+#stage { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(calc(100vh - 302px), auto) auto;
+  align-content:start; }
+#stage > .panel { grid-row:1; align-self:start; }
+#stage .code, #stage .archwrap { max-height:calc(100vh - 344px); }
+.tplay { grid-row:2; display:flex; align-items:flex-start; gap:12px;
   margin-top:10px; padding:10px 12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
+.tplay[hidden] { display:none; }
 .tplay .btn { flex:none; min-width:92px; }
-.tplay .tcap { margin:0; flex:1; min-width:0; font-size:16px; line-height:1.45; color:var(--ink);
+.tplay .tcap { margin:0; flex:1; min-width:0; min-height:4.2em; font-size:15px; line-height:1.4; color:var(--ink);
   white-space:pre-wrap; overflow-wrap:anywhere; }
-.tplay .tcap:empty { display:none; }
+.tplay:not(.on) .tcap { flex:0 0 0; }
 .tplay .thint { margin:0; align-self:center; color:var(--muted); font-size:13px; }
 .tplay.on .thint { display:none; }
+@media (max-width:600px) { .tplay { flex-wrap:wrap; } .tplay.on .tcap { flex-basis:100%; } }
 @media (prefers-reduced-motion: reduce) { .tplay .btn { transition:none; } }
 `;
 
@@ -143,6 +268,8 @@ export const TOUR_PLAY_SCRIPT = `
   var btn = document.getElementById('tplaybtn');
   var cap = document.getElementById('tcap');
   if (!region || !btn || !cap) return;
+  // a tour with no stops has nothing to play: no control to press
+  if (!data.length) region.hidden = true;
 
   // on: play has been started in this visit to the tour, so captions show. t: seconds into the stop.
   var st = { on: false, playing: false, stop: -1, t: 0, raf: 0, last: 0, inView: true };
@@ -176,6 +303,9 @@ export const TOUR_PLAY_SCRIPT = `
     st.raf = 0;
     if (!st.playing || !st.inView || document.hidden) return;
     var d = tl(st.stop).duration;
+    // one frame's step is at most 0.1 s (the kit's rule): a stalled or throttled page holds its
+    // place instead of jumping beats, so below 10 frames a second play runs slower than real time.
+    // A clip recorder never meets this: it seeks to each t.
     if (st.last) st.t = Math.min(d, st.t + Math.min(0.1, (now - st.last) / 1000) * (api.rate > 0 ? api.rate : 1));
     st.last = now;
     // a stop ends when its words have been read and its move has come to rest
@@ -188,7 +318,8 @@ export const TOUR_PLAY_SCRIPT = `
   }
   function go(n, motion) {
     // the tour says where it went (tour:stop, below), which is what play follows
-    tour().go(n, { motion: motion }).then(null, function () {});
+    // go() rejects only for a stop that is not there; then play has nothing to play
+    tour().go(n, { motion: motion }).then(null, function () { if (st.playing) pause(); });
   }
 
   // Every move the tour makes, whoever asked for it (play, Back, Next, a chapter, End tour).
@@ -204,6 +335,7 @@ export const TOUR_PLAY_SCRIPT = `
   });
 
   function play() {
+    if (!data.length) return api;
     st.on = true;
     st.playing = true;
     var idx = tour().index();
@@ -233,6 +365,16 @@ export const TOUR_PLAY_SCRIPT = `
   }
 
   btn.addEventListener('click', function () { st.playing ? pause() : play(); });
+
+  // A reader who starts to write (a note, a question) pauses play, so the stop under the note or
+  // the question stays the one they are writing about. It resumes only when Play is pressed.
+  document.addEventListener('focusin', function (e) {
+    var el = e.target;
+    if (!st.playing || !el || region.contains(el)) return;
+    var tag = el.tagName;
+    if (tag === 'TEXTAREA' || el.isContentEditable ||
+        (tag === 'INPUT' && /^(text|search|email|url|tel|number|password)$/i.test(el.type || 'text'))) pause();
+  });
 
   // A hidden tab pauses play; it resumes only when Play is pressed.
   document.addEventListener('visibilitychange', function () { if (document.hidden && st.playing) pause(); });

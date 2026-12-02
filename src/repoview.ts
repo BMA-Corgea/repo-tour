@@ -1278,7 +1278,7 @@ ${unreadBar(unparsed)}
     <h3>Files</h3>
     <div class="tree" id="tree"></div>
   </div>
-  <div>
+  <div id="stage">
   <div class="panel" id="codepanel">
     <div class="filehead">
       <span class="crumb" id="crumb"></span>
