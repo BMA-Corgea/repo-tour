@@ -900,6 +900,42 @@ describe('the clip’s sound from the tour’s voice', () => {
     expect(prep.voiceLost).toEqual([3]);
   });
 
+  it('plays a stop the voice step rejected (its __VOICE__ entry null) silent between two voiced stops, each voice at its own stop’s start', () => {
+    // T-72 (s1): __VOICE__[i] is null for a stop whose beats failed the kit's word check; __PLAY__[i].duration is then
+    // the stop's reading-speed length, and a voiced stop's equals its master's timings.duration
+    const page = path.join(scratch, 'voiced-gap.html');
+    fs.writeFileSync(page, voicedPage([{ src: 's', key: KEY2 }, null, { src: 's', key: KEY3 }]));
+    const cache = voiceCacheWith(path.join(scratch, 'vc-gap'), { [KEY2]: tone(2, 44100, 24, 0x22), [KEY3]: tone(2.5, 44100, 24, 0x33) });
+    const prep = prepareClip({ page, stops: '1-3', out: path.join(homeScratch, 'voiced-gap'), fps: 10, width: 960,
+      repoName: 'x', repoPath: null, voiceCache: cache });
+    expect(prep.joined!.voiced).toEqual([1, 3]);
+    expect(prep.joined!.silent).toEqual([2]);
+    expect(prep.voiceLost, 'a rejected stop is not a lost voice').toEqual([]);
+    const [s1, s2, s3] = prep.timeline.stops;
+    expect([s1!.start, s2!.start, s3!.start]).toEqual([0, 2, 5]);
+    const w = readWav(fs.readFileSync(prep.joined!.wav));
+    const at = (sec: number): number => Math.round(sec * 44100) * 3;
+    expect(w.data.length).toBe(at(7.5));
+    expect(w.data.subarray(0, at(2)).every((b) => b === 0x22), 'stop 1 is its voice').toBe(true);
+    expect(w.data.subarray(at(2), at(5)).every((b) => b === 0), 'stop 2 is silence, the whole of its length').toBe(true);
+    expect(w.data.indexOf(0x33) / 3 / 44100 - s3!.start, 'stop 3’s voice starts at stop 3').toBeLessThan(0.1);
+    expect(w.data.subarray(at(5)).every((b) => b === 0x33)).toBe(true);
+    // the captions: stop 2 keeps its own beats, on its own clock
+    const t = JSON.parse(fs.readFileSync(prep.joined!.timings, 'utf8'));
+    expect(t.beats.filter((b: { stop: number }) => b.stop === 2).map((b: { start: number; text: string }) => [b.start, b.text]))
+      .toEqual([[2, 'Two.'], [3.5, 'Two, later.']]);
+  });
+
+  it('the command says a rejected stop is silent, and does not call it lost', () => {
+    const page = path.join(scratch, 'voiced-gap-cli.html');
+    fs.writeFileSync(page, voicedPage([{ src: 's', key: KEY2 }, null, { src: 's', key: KEY3 }]));
+    const cache = voiceCacheWith(path.join(scratch, 'vc-gap-cli'), { [KEY2]: tone(2, 44100, 24, 0x22), [KEY3]: tone(2.5, 44100, 24, 0x33) });
+    const r = cli(['clip', page, '--out', path.join(homeScratch, 'voiced-gap-cli')], { REPO_TOUR_VOICE_CACHE: cache });
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/voice\s+2 of 3 stops voiced; silent: 2\n/);
+    expect(r.out).not.toMatch(/not in the voice cache/);
+  });
+
   it('the command hands clip.mjs the joined voice, and says which stops are voiced and which lost theirs', () => {
     const page = path.join(scratch, 'voiced-cli.html');
     fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, { src: 's', key: KEY3 }]));
