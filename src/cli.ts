@@ -60,7 +60,7 @@ import { runPrFlow } from './prflow.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
-import { prepareClip, repoOfPage, spoken, findRecorder, runClip, ClipRefusal } from './clip.js';
+import { prepareClip, repoOfPage, spoken, findRecorder, runClip, voiceCache, ClipRefusal } from './clip.js';
 
 interface Args {
   command: string;
@@ -418,6 +418,7 @@ async function main(): Promise<void> {
       recorder = findRecorder();
       prep = prepareClip({
         page, stops: args.stops, out: args.out, fps: args.fps, width: args.width, repoName: repo.name, repoPath: repo.path,
+        voiceCache: voiceCache(),
       });
     } catch (err) {
       if (!(err instanceof ClipRefusal)) throw err;
@@ -428,9 +429,14 @@ async function main(): Promise<void> {
     console.log(`  stops              ${prep.from} to ${prep.to} of ${prep.count}, ${spoken(prep.timeline.duration)}`);
     console.log(`  out                ${inert(prep.out)}`);
     console.log(`  clip page          ${inert(prep.clipPage)}`);
+    const lost = prep.voiceLost.length
+      ? `${prep.voiceLost.length === 1 ? `stop ${prep.voiceLost[0]}’s voice is` : `stops ${prep.voiceLost.join(', ')}’ voices are`}`
+        + ` not in the voice cache (${inert(prep.voiceCache ?? '')})`
+      : '';
     console.log(`  voice              ${prep.joined
-      ? `${prep.joined.voiced.length} of ${prep.timeline.stops.length} stops voiced${prep.joined.silent.length ? `; silent: ${prep.joined.silent.join(', ')}` : ''}`
-      : 'none: this tour has no voice, so the clip is captions only'}`);
+      ? `${prep.joined.voiced.length} of ${prep.timeline.stops.length} stops voiced`
+        + `${prep.joined.silent.length ? `; silent: ${prep.joined.silent.join(', ')}` : ''}${lost ? `; ${lost}` : ''}`
+      : lost ? `none: ${lost}, so the clip is captions only` : 'none: this tour has no voice, so the clip is captions only'}`);
     const frames = Math.ceil(prep.timeline.duration * args.fps - 1e-9) + 1;
     console.log(`  recording          ${frames} frames at ${args.fps} fps, through the motion kit's clip.mjs; this takes minutes`);
     const run = await runClip(prep, { fps: args.fps, width: args.width, recorder });
