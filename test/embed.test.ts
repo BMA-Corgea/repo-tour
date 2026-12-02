@@ -1,0 +1,81 @@
+/** T-77: the served page keeps embedded values as data. */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium, type Browser } from 'playwright-core';
+import { digest } from '../src/digest.js';
+import { buildCodeTour } from '../src/codetour.js';
+import { renderRepoView } from '../src/repoview.js';
+
+const ORIGIN = 'http://127.0.0.1:7796';
+let top = '';
+let browser: Browser;
+
+/** A small repository at `dir`, toured and rendered as the server serves it for `dir`. */
+async function servedPage(dir: string): Promise<string> {
+  fs.mkdirSync(path.join(dir, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'main.ts'), "import { add } from './lib/add';\nexport const two = add(1, 1);\n");
+  fs.writeFileSync(path.join(dir, 'lib/add.ts'), 'export function add(a: number, b: number): number {\n  return a + b;\n}\n');
+  const r = await digest(dir, { write: false });
+  const plan = buildCodeTour(r, { maxFiles: 2, perFile: 1 });
+  return renderRepoView(r, {
+    steps: plan.steps,
+    itinerary: plan.itinerary,
+    servedBy: { homeUrl: '/', repoPath: dir, builtAt: '2026-12-01T00:00:00.000Z' },
+  });
+}
+
+interface Seen { scripts: number; errors: string[]; buildPath: string | null; chip: string }
+
+/** Open the page at ORIGIN with the server's answers stubbed, and press Rebuild. */
+async function open(html: string, repoPath: string): Promise<Seen> {
+  const ctx = await browser.newContext();
+  const seen: Seen = { scripts: 0, errors: [], buildPath: null, chip: '' };
+  await ctx.route('**/*', async (route) => {
+    const req = route.request();
+    const u = new URL(req.url());
+    if (u.origin !== ORIGIN) return route.abort();
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (u.pathname === '/') return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
+    if (u.pathname === '/api/repos') return json({ repos: [{ path: repoPath, running: false, current: false }] });
+    if (u.pathname === '/api/build') { seen.buildPath = (req.postDataJSON() as { path: string }).path; return json({ ok: true }); }
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => seen.errors.push(String(e)));
+  await page.goto(`${ORIGIN}/`);
+  seen.scripts = await page.evaluate(() => document.scripts.length);
+  const chip = page.locator('.freshchip');
+  await chip.getByRole('button', { name: 'Rebuild' }).click({ timeout: 10_000 }).catch(() => {});
+  await page.waitForTimeout(300);
+  seen.chip = (await chip.count()) ? await chip.first().innerText() : '';
+  await ctx.close();
+  return seen;
+}
+
+beforeAll(async () => {
+  top = fs.mkdtempSync(path.join(os.tmpdir(), 't77-'));
+  browser = await chromium.launch({ headless: true });
+}, 60_000);
+
+afterAll(async () => {
+  await browser?.close();
+  if (top) fs.rmSync(top, { recursive: true, force: true });
+});
+
+describe('T-77', () => {
+  it('served page keeps embedded values as data (T-77)', async () => {
+    const plain = path.join(top, 'plain', 'repo');
+    const other = path.join(top, 'a<', 'script><b>"q\' & <!--', 'repo<i>');
+    const want = await open(await servedPage(plain), plain);
+    expect(want.errors).toEqual([]);
+    expect(want.buildPath).toBe(plain);
+
+    const got = await open(await servedPage(other), other);
+    expect(got.errors).toEqual([]);
+    expect(got.scripts).toBe(want.scripts);
+    expect(got.buildPath).toBe(other);
+    expect(got.chip).toBe(want.chip);
+  }, 120_000);
+});
