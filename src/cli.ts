@@ -600,7 +600,9 @@ async function main(): Promise<void> {
     voice = await voiceStops(beats, {
       cacheDir,
       narrate: defaultNarrate(),
-      onVoicing: (n, of) => { if (tty) process.stderr.write(`\r  voicing stop ${n} of ${of}, one at a time…   `); },
+      onVoicing: (n, of) => {
+        if (tty) process.stderr.write(`\r  voicing ${n} of ${of} stops in one narrate call (the models load once)…   `);
+      },
     });
     if (tty) process.stderr.write('\r\x1b[K');
   }

@@ -8,8 +8,10 @@
  * (the master a clip is cut from).
  *
  * Three rules this module keeps:
- *   - One narrate call per stop, cached by a hash of what is said, the voice and the kit, so an unchanged tour
- *     voices nothing new and one edited stop costs one call.
+ *   - Each stop is cached by a hash of what is said, the voice, the MP3 rate and the kit, so an unchanged tour
+ *     voices nothing new. The stops not in the cache go to narrate in one call (the kit's --batch, app-template
+ *     21c9279), so its models load once; a stop whose beat never matches is named by its script, and the others
+ *     keep their voice.
  *   - Repository text reaches narrate only as JSON in a script file, and narrate is run with execFile: no shell
  *     ever sees a stop's words.
  *   - A machine without the voice lab (narrate exits 2, or is not there at all) still gets its tour, with no voice
@@ -28,6 +30,12 @@ import { inert } from './inert.js';
 
 export const VOICE = 'am_michael';
 export const SPEED = 1.0;
+/**
+ * The MP3 rate the page plays (narrate's --kbps; its default is 96). Speech at 48 kbps is 6 KB a second, 8 KB a
+ * second once inlined as base64, so the 12 MB budget holds about 26 minutes of voice: a 30-stop tour (10 to 11
+ * minutes) fits whole, and only a much longer tour spills into the folder beside the page.
+ */
+export const KBPS = 48;
 /** inlined voice (base64) per page; past it, stops' MP3s go in a folder beside the page */
 export const INLINE_BUDGET = 12 * 1024 * 1024;
 const BUDGET_LABEL = '12 MB';
@@ -154,10 +162,10 @@ export function voiceScript(beats: string[]): VoiceScript | null {
   return { voice: VOICE, speed: SPEED, beats: said };
 }
 
-/** The cache key: what is said, by whom, how fast, and by which version of the kit. */
-export function voiceKey(script: VoiceScript, kitHash: string): string {
+/** The cache key: what is said, by whom, how fast, at which MP3 rate, and by which version of the kit. */
+export function voiceKey(script: VoiceScript, kitHash: string, kbps: number = KBPS): string {
   return createHash('sha256')
-    .update(JSON.stringify(['repo-tour-voice-1', script.voice, script.speed, script.beats, kitHash]))
+    .update(JSON.stringify(['repo-tour-voice-2', script.voice, script.speed, kbps, script.beats, kitHash]))
     .digest('hex');
 }
 
@@ -205,16 +213,32 @@ function kitHashOf(narrate: string): string {
 
 interface Ran { code: number | null; stderr: string; error?: string }
 
-function runNarrate(narrate: string, script: string, out: string, env: Record<string, string>): Promise<Ran> {
+function runNarrate(narrate: string, args: string[], env: Record<string, string>, timeout: number): Promise<Ran> {
   return new Promise((resolve) => {
-    execFile(narrate, [script, out], {
-      env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024, timeout: 60 * 60 * 1000, windowsHide: true,
+    execFile(narrate, args, {
+      env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024, timeout, windowsHide: true,
     }, (err, _stdout, stderr) => {
       if (!err) return resolve({ code: 0, stderr: String(stderr) });
       const code = typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : null;
       resolve({ code, stderr: String(stderr ?? ''), error: err.message });
     });
   });
+}
+
+/** The scripts a batch names as failed: `narrate: FAIL <script> beat N...`, the script as the path it was given. */
+function namedFailures(stderr: string): Set<string> {
+  const named = new Set<string>();
+  for (const line of stderr.split('\n')) {
+    const m = /^narrate: FAIL (.+?) beat \d/.exec(line.trim());
+    if (m) named.add(path.resolve(m[1]!));
+  }
+  return named;
+}
+
+/** Why narrate could not run: its last `narrate:` line (Python's warnings go to stderr too), else anything it said. */
+function whyNot(ran: Ran): string {
+  const lines = ran.stderr.split('\n').map((l) => l.trim()).filter(Boolean);
+  return [...lines].reverse().find((l) => l.startsWith('narrate:')) ?? lines[lines.length - 1] ?? ran.error ?? `exit ${ran.code}`;
 }
 
 /** A cached voice is used only if the kit checked every beat and it says exactly this script. */
@@ -243,56 +267,85 @@ export interface VoiceOptions {
   /** the kit's narrate; null or a missing file means no voice */
   narrate: string | null;
   env?: Record<string, string>;
-  /** told before each stop that has to be voiced (not for cache hits) */
-  onVoicing?: (stop: number, of: number) => void;
+  /** told once, before the batch, how many stops have to be voiced (cache hits are not counted) */
+  onVoicing?: (count: number, of: number) => void;
+}
+
+/** How long one batch may take: 15 minutes a script on a busy machine, and never under an hour. */
+function batchTimeout(scripts: number): number {
+  return Math.max(60, 15 * scripts) * 60 * 1000;
 }
 
 /**
- * Voice each stop's beats, one narrate call at a time, from the cache where it can. `beatsPerStop[i]` is stop
- * i+1's caption beats as the page shows them.
+ * Voice each stop's beats: from the cache where it can, and every other stop in one narrate call (the kit's
+ * --batch). `beatsPerStop[i]` is stop i+1's caption beats as the page shows them.
+ *
+ * The batch writes each script's voice into a folder of this run's own; a folder only becomes the stop's cache
+ * folder when the kit checked every beat of it. narrate's exit codes, read per script:
+ *   0  every script voiced.
+ *   1  the scripts it names (and any whose folder holds narrate-failed.json) failed the word check: those stops are
+ *      captions only. The batch went on past them, so the rest keep their voice.
+ *   2  it could not run, or stopped part way: what it finished is kept, the rest are not voiced, and why is said.
  */
 export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): Promise<VoiceResult> {
-  const r: VoiceResult = { stops: [], made: 0, fromCache: 0, rejected: [], silent: [], cannot: null, missing: false };
+  const r: VoiceResult = {
+    stops: beatsPerStop.map(() => null), made: 0, fromCache: 0, rejected: [], silent: [], cannot: null, missing: false,
+  };
   const narrate = opts.narrate;
   if (!narrate || !fs.existsSync(narrate)) {
     r.missing = true;
-    r.stops = beatsPerStop.map(() => null);
     return r;
   }
   const kit = kitHashOf(narrate);
   fs.mkdirSync(opts.cacheDir, { recursive: true });
 
-  for (let i = 0; i < beatsPerStop.length; i++) {
-    const script = voiceScript(beatsPerStop[i]!);
-    if (!script) { r.silent.push(i + 1); r.stops.push(null); continue; }
+  // what the cache holds; the rest, one script per distinct key (two stops that say the same words share one)
+  const todo = new Map<string, { script: VoiceScript; stops: number[] }>();
+  beatsPerStop.forEach((beats, i) => {
+    const script = voiceScript(beats);
+    if (!script) { r.silent.push(i + 1); return; }
     const key = voiceKey(script, kit);
-    const dir = path.join(opts.cacheDir, key);
-    const hit = cached(dir, script, key);
-    if (hit) { r.fromCache++; r.stops.push(hit); continue; }
-    if (r.cannot) { r.stops.push(null); continue; }
+    const hit = cached(path.join(opts.cacheDir, key), script, key);
+    if (hit) { r.fromCache++; r.stops[i] = hit; return; }
+    const t = todo.get(key);
+    if (t) t.stops.push(i); else todo.set(key, { script, stops: [i] });
+  });
+  if (!todo.size) return r;
 
-    // narrate writes into a work folder of this run's own; only a stop every beat of which matched becomes `dir`
-    opts.onVoicing?.(i + 1, beatsPerStop.length);
-    const work = path.join(opts.cacheDir, `work-${key.slice(0, 16)}-${process.pid}`);
-    fs.rmSync(work, { recursive: true, force: true });
-    fs.mkdirSync(work);
-    const scriptFile = path.join(work, 'script.json');
-    fs.writeFileSync(scriptFile, JSON.stringify(script, null, 1) + '\n');
-    const ran = await runNarrate(narrate, scriptFile, work, opts.env ?? {});
-    const made = ran.code === 0 ? cached(work, script, key) : null;
-    if (made) {
-      fs.rmSync(dir, { recursive: true, force: true });
-      fs.renameSync(work, dir);
-      r.made++;
-      r.stops.push(cached(dir, script, key));
-      continue;
+  opts.onVoicing?.([...todo.values()].reduce((n, t) => n + t.stops.length, 0), beatsPerStop.length);
+  const batch = path.join(opts.cacheDir, `batch-${process.pid}-${Date.now()}`);
+  fs.rmSync(batch, { recursive: true, force: true });
+  fs.mkdirSync(batch);
+  const list: [string, string][] = [];
+  for (const [key, t] of todo) {
+    fs.mkdirSync(path.join(batch, key));
+    fs.writeFileSync(path.join(batch, key, 'script.json'), JSON.stringify(t.script, null, 1) + '\n');
+    list.push([`${key}/script.json`, key]);                     // relative to the list, as the kit reads them
+  }
+  const listFile = path.join(batch, 'list.json');
+  fs.writeFileSync(listFile, JSON.stringify(list, null, 1) + '\n');
+
+  try {
+    const ran = await runNarrate(narrate, ['--batch', listFile, '--kbps', String(KBPS)], opts.env ?? {}, batchTimeout(todo.size));
+    const named = namedFailures(ran.stderr);
+    for (const [key, t] of todo) {
+      const work = path.join(batch, key);
+      if (cached(work, t.script, key)) {
+        const dir = path.join(opts.cacheDir, key);
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.renameSync(work, dir);
+        const v = cached(dir, t.script, key);
+        for (const i of t.stops) r.stops[i] = v;
+        r.made += t.stops.length;
+        continue;
+      }
+      const failed = named.has(path.join(work, 'script.json')) || fs.existsSync(path.join(work, 'narrate-failed.json'));
+      if (failed || ran.code === 1) r.rejected.push(...t.stops.map((i) => i + 1));
     }
-    fs.rmSync(work, { recursive: true, force: true });
-    r.stops.push(null);
-    if (ran.code === 1) { r.rejected.push(i + 1); continue; }
-    // exit 2, a signal, a timeout, or no way to run it at all: nothing later will run either
-    const why = ran.stderr.split('\n').map((l) => l.trim()).find(Boolean) ?? ran.error ?? `exit ${ran.code}`;
-    r.cannot = why;
+    r.rejected.sort((a, b) => a - b);
+    if (ran.code !== 0 && ran.code !== 1) r.cannot = whyNot(ran);
+  } finally {
+    fs.rmSync(batch, { recursive: true, force: true });
   }
   return r;
 }
