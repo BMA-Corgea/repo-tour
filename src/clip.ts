@@ -328,8 +328,10 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
     col.parentNode.insertBefore(fig, col);
     var head = document.createElement('p'); head.className = 'tc-stop'; fig.appendChild(head);
     fig.appendChild(col);
-    function stopLine(index) {
-      var s = typeof tour.step === 'function' ? tour.step() : null;
+    // the stop line is filled at once (clip.mjs measures the figure before its first seek settles), and the
+    // stop's title is added when the page has moved there; CLIP_CSS keeps it one line of a fixed height
+    function stopLine(index, settled) {
+      var s = settled && typeof tour.step === 'function' ? tour.step() : null;
       head.textContent = 'Stop ' + (index + 1) + ' of ' + COUNT + (s && s.title ? ' \u00b7 ' + s.title : '');
     }
     var cap = document.createElement('p'); cap.className = 'mk-cap'; fig.appendChild(cap);
@@ -349,7 +351,8 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
       seek: function (t) {
         var a = at(t);
         cap.textContent = a.text;
-        return Promise.resolve(play.seek(a.index, a.local)).then(function () { cap.textContent = a.text; stopLine(a.index); });
+        stopLine(a.index, false);
+        return Promise.resolve(play.seek(a.index, a.local)).then(function () { cap.textContent = a.text; stopLine(a.index, true); });
       }
     };
     window.MotionKit = { players: {} };
@@ -369,8 +372,8 @@ export const CLIP_STAGE_PX = 420;
 const CLIP_CSS = `#${SCENE_ID}{margin:0;background:var(--bg,#fff);color:var(--ink,inherit)}
 #${SCENE_ID} #stage{--stage-h:${CLIP_STAGE_PX}px}
 #${SCENE_ID} .tplay{display:none}
-#${SCENE_ID} .tc-stop{margin:0;padding:8px 16px;font:600 14px/1.4 system-ui,sans-serif;color:var(--muted,inherit);
-white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#${SCENE_ID} .tc-stop{margin:0;padding:8px 16px;height:36px;box-sizing:border-box;font:600 14px/20px system-ui,sans-serif;
+color:var(--muted,inherit);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #${SCENE_ID} .mk-cap{margin:0;padding:12px 16px;font:500 18px/1.4 system-ui,sans-serif;color:inherit}
 #${SCENE_ID} .mk-bar{display:none}`;
 
