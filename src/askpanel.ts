@@ -24,6 +24,8 @@
  *    reader's notes and never add to them.
  */
 
+import { embedJson } from './embed.js';
+
 export interface AskPanelOptions {
   /** where the reader's notes live, so the panel can send them with every question */
   notesKey: string;
@@ -42,9 +44,9 @@ export interface AskPanelOptions {
 export function askPanelScript(opts: AskPanelOptions): string {
   return `
 (function () {
-  var NOTES_KEY = ${JSON.stringify(opts.notesKey)};
-  var CHAT_KEY = ${JSON.stringify(opts.chatKey)};
-  var OFFLINE_HINT = ${JSON.stringify(opts.offlineHint)};
+  var NOTES_KEY = ${embedJson(opts.notesKey)};
+  var CHAT_KEY = ${embedJson(opts.chatKey)};
+  var OFFLINE_HINT = ${embedJson(opts.offlineHint)};
   // The server answered, then the connection broke: it is running, the line to it is not.
   var DROPPED_HINT = 'The connection to repo-tour dropped before the answer arrived. Ask again.';
   var log = document.getElementById('asklog');

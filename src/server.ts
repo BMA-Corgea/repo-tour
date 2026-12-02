@@ -46,6 +46,7 @@ import { findCitations } from './cite.js';
 import { listPrs, PrResolutionError, type PrListResult } from './pr.js';
 import { NoCheckpointError } from './checkpoint.js';
 import { runPrFlow } from './prflow.js';
+import { embedJson } from './embed.js';
 
 export interface LoadedRepo {
   path: string;
@@ -1975,8 +1976,8 @@ function building(label: string, lines: string[], jobKey: string, doneUrl: strin
 // Poll rather than reload. A hard reload every couple of seconds can fire mid-click and
 // throw away a navigation the reader just started — the exact opposite of being free to
 // leave. This updates in place, and only navigates once the build is actually done.
-var jobKey = ${JSON.stringify(jobKey)};
-var doneUrl = ${JSON.stringify(doneUrl)};
+var jobKey = ${embedJson(jobKey)};
+var doneUrl = ${embedJson(doneUrl)};
 var started = Date.now();
 var log = document.getElementById('log');
 var elapsed = document.getElementById('elapsed');
@@ -2131,7 +2132,7 @@ function notBuilt(repoPath: string): string {
 </div>
 <script>
 document.getElementById('go').addEventListener('click', function () {
-  var p = ${JSON.stringify(repoPath)};
+  var p = ${embedJson(repoPath)};
   this.disabled = true; this.textContent = 'Starting…';
   fetch('/api/build', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: p }) })
     .then(function () { location.replace('/r?path=' + encodeURIComponent(p)); });

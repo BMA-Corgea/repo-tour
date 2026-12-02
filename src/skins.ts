@@ -24,6 +24,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { assetsDir } from './assets.js';
+import { embedJson } from './embed.js';
 
 export interface Skin {
   /** URL-safe id. Also the `data-theme` value and the filename. */
@@ -111,12 +112,12 @@ export function skinScript(): string {
   }
   var stored = null;
   try { stored = localStorage.getItem(KEY); } catch (e) {}
-  apply(stored || ${JSON.stringify(DEFAULT_SKIN)});
+  apply(stored || ${embedJson(DEFAULT_SKIN)});
 
   document.addEventListener('DOMContentLoaded', function () {
     var pick = document.getElementById('skinpick');
     if (!pick) return;
-    pick.value = stored || ${JSON.stringify(DEFAULT_SKIN)};
+    pick.value = stored || ${embedJson(DEFAULT_SKIN)};
     pick.addEventListener('change', function () {
       apply(pick.value);
       try { localStorage.setItem(KEY, pick.value); } catch (e) {}

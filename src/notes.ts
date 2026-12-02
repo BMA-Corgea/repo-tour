@@ -15,6 +15,8 @@
  * shared instead. If a third surface ever needs notes, lift it then.
  */
 
+import { embedJson } from './embed.js';
+
 /**
  * Keyed to the repository — and to the pull request when there is one.
  *
@@ -91,7 +93,7 @@ export function noteFromExchange(
 export function notesPanelScript(key: string): string {
   return `
 (function () {
-  var KEY = ${JSON.stringify(key)};
+  var KEY = ${embedJson(key)};
   var el = {
     text: document.getElementById('ntext'), save: document.getElementById('nsave'),
     list: document.getElementById('nlist'), count: document.getElementById('ncount'),
