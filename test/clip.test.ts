@@ -104,14 +104,16 @@ describe('outDir: under $HOME, never /tmp, never hidden, never the toured reposi
     expect(outDir({ out: '/home/someone/clips/a', repoName: 'x', from: 1, to: 2, home })).toBe('/home/someone/clips/a');
   });
   it('refuses /tmp, a path outside $HOME, any hidden folder, and the toured repository, in one line naming --out', () => {
+    // each line says what is wrong with this folder ("is under /tmp"), never what it is not
     const cases: Array<[string, RegExp]> = [
-      ['/tmp/clips', /\/tmp/],
-      ['/var/tmp/clips', /\/var\/tmp/],
-      ['/srv/clips', /under \$HOME/],
-      ['/home/someone/.cache/clips', /hidden/],
-      ['/home/someone/work/.autodev/evidence', /hidden/],
-      ['/home/someone/code/repo/out', /the toured repository/],
-      ['/home/someone', /under \$HOME/],
+      ['/tmp/clips', /^--out \/tmp\/clips is under \/tmp, which snap's ffmpeg cannot see; pick a folder under \$HOME$/],
+      ['/var/tmp/clips', /^--out \/var\/tmp\/clips is under \/var\/tmp, which snap's ffmpeg cannot see; pick a folder under \$HOME$/],
+      ['/srv/clips', /^--out \/srv\/clips: the clip goes in a folder under \$HOME \(\/home\/someone\), where snap's ffmpeg can see it$/],
+      ['/home/someone/.cache/clips',
+        /^--out \/home\/someone\/\.cache\/clips is in a hidden folder, which snap's ffmpeg cannot see; pick a plain folder under \$HOME$/],
+      ['/home/someone/work/.autodev/evidence', /^--out \/home\/someone\/work\/\.autodev\/evidence is in a hidden folder, /],
+      ['/home/someone/code/repo/out', /^--out \/home\/someone\/code\/repo\/out is inside the toured repository; pick a folder outside it$/],
+      ['/home/someone', /^--out \/home\/someone: the clip goes in a folder under \$HOME/],
     ];
     for (const [out, why] of cases) {
       let err: unknown = null;
