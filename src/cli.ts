@@ -21,7 +21,7 @@ import { renderRepoView } from './repoview.js';
 import { interpretStops, applyMeanings, interpretArchitecture, DEFAULT_MODEL } from './interpret.js';
 import { saveTour, listTours, findTour, newestFor, renderLibrary } from './library.js';
 import { RepoTourServer } from './server.js';
-import { surveyProviders, killLlmChildren } from './llm.js';
+import { surveyProviders, killLlmChildren, runLlm, resolveChoice } from './llm.js';
 import { execFileSync } from 'node:child_process';
 import type { RankedFile } from './types.js';
 import { PrResolutionError } from './pr.js';
@@ -67,7 +67,7 @@ import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
 import { narrate as narrateStop } from './narrate.js';
 import {
-  voiceStops, voiceLine, defaultNarrate, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
+  voiceStops, voiceLine, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
   type VoiceResult, type BesideFile, type PageVoice,
 } from './voice.js';
 import { playTimeline } from './tourplay.js';
@@ -392,7 +392,7 @@ async function main(): Promise<void> {
   if (args.command !== 'digest' && args.command !== 'tour' && args.command !== 'inspect' && args.command !== 'plan') {
     console.log('usage: repo-tour digest <path> [--top N] [--view FILE] [--max-rows N] [--no-write] [--json]');
     console.log('       repo-tour tour <path> [--view FILE] [--no-write]        the repo page + a tour of the code');
-    console.log('              [--voice]                                        read each stop aloud (needs the voice lab)');
+    console.log('              [--voice]                                        read each stop aloud (needs the voice lab; the model rewords a beat the voice check rejects)');
     console.log('       repo-tour plan <path> [--json] [--interpret [--cached-only]]   digest -> BuildPlan: the ordered decision list');
     console.log('       repo-tour inspect <path> [--view FILE] [--top N]        the digest quality view (scores, signals)');
     console.log('       repo-tour serve [--port N] [--state FILE]               THE APP: load repos, refresh to see changes');
@@ -604,15 +604,23 @@ async function main(): Promise<void> {
   const beats = playTimeline(tourSteps.map((s) => ({ ...s, summary: narrateStop(s).summary })))
     .map((t) => t.beats.map((b) => b.text));
   if (codeTour && args.voice) {
-    const cacheDir = process.env.REPO_TOUR_VOICE_CACHE
-      || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.cache', 'voice');
     const tty = process.stderr.isTTY;
+    // a beat the word check rejects is reworded by the build's model; --no-interpret asks no model, and only a
+    // rewording kept from an earlier run is used
+    const choice = resolveChoice({ provider: args.provider ?? undefined, model: args.model });
+    const root = m.root;
     voice = await voiceStops(beats, {
-      cacheDir,
+      cacheDir: voiceCacheDir(),
       narrate: defaultNarrate(),
       onVoicing: (n, of) => {
         if (tty) process.stderr.write(`\r  voicing ${n} of ${of} stops in one narrate call (the models load once)…   `);
       },
+      onRewording: (n, round) => {
+        if (tty) process.stderr.write(`\r  rewording ${n} beat${n === 1 ? '' : 's'} the word check rejected (round ${round})…   `);
+      },
+      reword: args.interpret
+        ? async (asks) => parseRewords((await runLlm(rewordPrompt(asks), choice, root, REWORD_TIMEOUT_MS)).text, asks)
+        : null,
     });
     if (tty) process.stderr.write('\r\x1b[K');
   }

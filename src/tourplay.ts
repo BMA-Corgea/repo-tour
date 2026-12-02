@@ -239,6 +239,11 @@ export interface StopVoiceIn {
   starts: number[];
   /** the caption beats the voice was made for */
   beats: string[];
+  /**
+   * What the caption shows for each beat while this voice plays, when a beat had to be reworded for the voice to
+   * be heard right (a plain word the check kept mishearing). Absent: the caption beats as they are.
+   */
+  captions?: string[];
 }
 
 /** What the page is given of a stop's voice: where it is, and its cache key. No words the kit heard. */
@@ -252,7 +257,7 @@ const VOICE_SRC = /^(?:data:audio\/mpeg;base64,[A-Za-z0-9+/]*={0,2}|[A-Za-z0-9._
  * starts when the voice starts reading it (the first beat at 0, so the stop opens on its first words). A
  * voice is used only when it was made for exactly this stop's caption beats, with starts that rise inside
  * the track, and a source that is a voice MP3 inside the page or beside it; anything else leaves the stop on
- * its reading-speed beats, in silence.
+ * its reading-speed beats, in silence. A voice that carries `captions` shows them in place of the beats' text.
  */
 export function voicedTimeline(
   timeline: StopTimeline[], voices: ReadonlyArray<StopVoiceIn | null | undefined>,
@@ -269,9 +274,11 @@ export function voicedTimeline(
       v.starts.every((t, j) => Number.isFinite(t) && t >= 0 && t < v.duration && (j === 0 || t >= v.starts[j - 1]!));
     if (!ok) { voice.push(null); return tl; }
     voice.push({ src: v.src, key: v.key });
+    const shown = Array.isArray(v.captions) && v.captions.length === tl.beats.length &&
+      v.captions.every((c) => typeof c === 'string' && c.trim() !== '') ? v.captions : null;
     return {
       duration: +v.duration.toFixed(3),
-      beats: tl.beats.map((b, j) => ({ t: j === 0 ? 0 : +v.starts[j]!.toFixed(3), text: b.text })),
+      beats: tl.beats.map((b, j) => ({ t: j === 0 ? 0 : +v.starts[j]!.toFixed(3), text: shown ? shown[j]! : b.text })),
     };
   });
   return { timeline: out, voice };
