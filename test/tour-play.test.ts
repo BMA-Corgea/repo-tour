@@ -459,6 +459,15 @@ for (const reduced of [false, true]) {
       const a = await state(page);
       expect([a.playing, a.stop, await tourIndex(page)], 'play moved on while the reader wrote a note').toEqual([false, 2, 2]);
       expect(await page.locator('#notes').innerText(), 'the note lost its stop').toContain('from stop 3');
+      // Play pressed with the cursor still in the note (Safari and macOS Firefox keep focus there on a
+      // click): typing on pauses play before it can move the note to another stop
+      await page.evaluate(() => (document.getElementById('tplaybtn') as HTMLButtonElement).click());
+      expect([(await state(page)).playing, await page.evaluate(() => document.activeElement?.id)]).toEqual([true, 'ntext']);
+      await page.keyboard.type(' and then this');
+      await page.waitForTimeout(1500);
+      const a2 = await state(page);
+      expect([a2.playing, a2.stop], 'typing on in the note let play move on').toEqual([false, 2]);
+      expect(await page.locator('#notes').innerText(), 'the note lost its stop').toContain('from stop 3');
       // play again, then the Ask box: typing a question pauses it too
       await pressPlay(page);
       expect((await state(page)).playing).toBe(true);
@@ -537,6 +546,12 @@ describe('T-71: the play region in the page', () => {
           await look(`stop ${n} beat at ${b.t}`);
         }
       }
+      // a long file path wraps the code pane's header onto more lines: the code gives up the room
+      await page.evaluate(() => (window as any).__tourPlay.seek(2, 0));
+      await page.evaluate(() => { document.getElementById('crumb')!.textContent = 'packages/'.repeat(14) + 'a-file-with-a-long-name.ts'; });
+      expect(await page.evaluate(() => document.querySelector('#codepanel .filehead')!.getBoundingClientRect().height),
+        'the long path did not wrap, so it tests nothing').toBeGreaterThan(50);
+      await look('a long file path');
       const ys = new Set(seen.map((s) => `${s.btn},${s.x}`));
       expect(ys.size, `${viewport.width}x${viewport.height}: the Play control moved: ${JSON.stringify(seen)}`).toBe(1);
       expect(errors).toEqual([]);

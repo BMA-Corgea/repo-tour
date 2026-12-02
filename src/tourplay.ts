@@ -229,17 +229,18 @@ export function playTimeline(steps: ReadonlyArray<{ title?: string; text?: strin
 
 /**
  * The play region, under the stage (#stage: the code pane or the diagram, then this region).
- * The stage's first row has one fixed height whichever panel shows, and the code pane and the
- * diagram are made short enough to fit in it, so the region sits in the same place on every
- * stop, under the code, never over it. The caption keeps room for three lines and is always
+ * Whichever panel shows has one fixed height, and its scrolling body (the code, the diagram)
+ * takes what its header leaves, so a long file path that wraps shortens the code instead of
+ * pushing the region down. The region sits in the same place on every stop, under the code,
+ * never over it. The caption keeps room for three lines and is always
  * rendered, so its live region exists before the first words arrive; a longer caption grows the
  * region downwards, and the button, at its top, stays put.
  */
 export const TOUR_PLAY_CSS = `
-#stage { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(calc(100vh - 302px), auto) auto;
-  align-content:start; }
-#stage > .panel { grid-row:1; align-self:start; }
-#stage .code, #stage .archwrap { max-height:calc(100vh - 344px); }
+#stage { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto; align-content:start;
+  --stage-h:max(260px, calc(100vh - 302px)); }
+#stage > #codepanel, #stage > #archpanel.on { grid-row:1; display:flex; flex-direction:column; height:var(--stage-h); }
+#stage .code, #stage .archwrap { flex:1 1 auto; min-height:0; max-height:none; }
 .tplay { grid-row:2; display:flex; align-items:flex-start; gap:12px;
   margin-top:10px; padding:10px 12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
 .tplay[hidden] { display:none; }
@@ -368,13 +369,20 @@ export const TOUR_PLAY_SCRIPT = `
 
   // A reader who starts to write (a note, a question) pauses play, so the stop under the note or
   // the question stays the one they are writing about. It resumes only when Play is pressed.
-  document.addEventListener('focusin', function (e) {
-    var el = e.target;
-    if (!st.playing || !el || region.contains(el)) return;
+  // Focus is not enough: in Safari and in Firefox on macOS, a click on Play leaves the focus in
+  // the text box, so typing on after pressing Play pauses play too.
+  function writing(el) {
+    if (!el || !el.tagName || region.contains(el)) return false;
     var tag = el.tagName;
-    if (tag === 'TEXTAREA' || el.isContentEditable ||
-        (tag === 'INPUT' && /^(text|search|email|url|tel|number|password)$/i.test(el.type || 'text'))) pause();
-  });
+    return tag === 'TEXTAREA' || !!el.isContentEditable ||
+      (tag === 'INPUT' && /^(text|search|email|url|tel|number|password)$/i.test(el.type || 'text'));
+  }
+  function onWrite(e) { if (st.playing && writing(e.target)) pause(); }
+  document.addEventListener('focusin', onWrite);
+  document.addEventListener('beforeinput', onWrite, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Shift' && e.key !== 'Control' && e.key !== 'Alt' && e.key !== 'Meta' && e.key !== 'Tab') onWrite(e);
+  }, true);
 
   // A hidden tab pauses play; it resumes only when Play is pressed.
   document.addEventListener('visibilitychange', function () { if (document.hidden && st.playing) pause(); });
