@@ -245,7 +245,7 @@ export interface StopVoiceIn {
 export interface PageVoiceRef { src: string; key: string }
 
 /** A voice MP3 inside the page, or one beside it in the page's `<name>.voice/` folder. Nothing else is played. */
-const VOICE_SRC = /^(?:data:audio\/mpeg;base64,[A-Za-z0-9+/]*={0,2}|[A-Za-z0-9._~%-]*\.voice\/stop-\d{3}\.mp3)$/;
+const VOICE_SRC = /^(?:data:audio\/mpeg;base64,[A-Za-z0-9+/]*={0,2}|[A-Za-z0-9._~%-]*\.voice\/stop-\d{3,}\.mp3)$/;
 
 /**
  * T-72: play's clock re-timed by each stop's voice. A voiced stop's length is its voice's, and each beat
@@ -347,7 +347,10 @@ export const TOUR_PLAY_SCRIPT = `
   // sound: the reader's Sound control. cur: the stop whose track the element holds. starting: when the
   // last play() was asked for, while it has not begun. done: the track ran to its end. blocked: the browser
   // refused to play sound. bad: stops whose track could not be played.
-  var vo = { sound: true, cur: -1, starting: 0, done: false, blocked: false, bad: {}, primed: false };
+  // want: play asked the element to sound and has not asked it to stop. seq: which play() call is the
+  // latest. noted: the stop the "could not be played" note is about.
+  var vo = { sound: true, cur: -1, starting: 0, done: false, blocked: false, bad: {}, primed: false, want: false, seq: 0,
+    noted: -1 };
   if (hasVoice) {
     if (soundBtn) soundBtn.hidden = false;
     var hintEl = document.getElementById('thint');
@@ -371,6 +374,7 @@ export const TOUR_PLAY_SCRIPT = `
   /** Stop the voice. Where it was reading the stop play is at, play's clock keeps the voice's time. */
   function hush() {
     if (!audio) return;
+    vo.want = false;
     if (!audio.paused) {
       if (vo.cur === st.stop && st.stop >= 0 && !vo.starting) st.t = clampT(st.stop, audio.currentTime);
       audio.pause();
@@ -386,7 +390,8 @@ export const TOUR_PLAY_SCRIPT = `
     if (n < 0 || vo.bad[n]) return;
     vo.bad[n] = true;
     vo.starting = 0;
-    if (vo.cur === n && !audio.paused) audio.pause();
+    if (vo.cur === n) { vo.want = false; if (!audio.paused) audio.pause(); }
+    vo.noted = n;
     note('Stop ' + (n + 1) + '\u2019s voice could not be played, so it plays with captions only.');
     kick();
   }
@@ -395,13 +400,17 @@ export const TOUR_PLAY_SCRIPT = `
     var n = st.stop;
     load(n);
     vo.done = false;
+    // past the track's real end (its timings ran a little longer): it has been read; play() would start it over
+    if (isFinite(audio.duration) && st.t >= audio.duration - 0.05) { vo.done = true; return; }
     if (Math.abs(audio.currentTime - st.t) > 0.05) { try { audio.currentTime = st.t; } catch (e) { /* not loaded yet */ } }
-    audio.playbackRate = api.rate > 0 ? Math.min(4, Math.max(0.25, api.rate)) : 1;
+    audio.playbackRate = rateNow();
     vo.starting = performance.now() || 1;
+    vo.want = true;
+    var token = ++vo.seq;
     var p;
     try { p = audio.play(); } catch (e) { p = Promise.reject(e); }
-    Promise.resolve(p).then(function () { if (vo.cur === n) vo.starting = 0; }, function (err) {
-      if (vo.cur === n) vo.starting = 0;
+    Promise.resolve(p).then(function () { if (vo.seq === token) vo.starting = 0; }, function (err) {
+      if (vo.seq === token) { vo.starting = 0; vo.want = false; }
       var name = err && err.name;
       if (name === 'AbortError') return;   // paused, or moved on, before it began: nothing went wrong
       if (name === 'NotAllowedError') {
@@ -412,6 +421,7 @@ export const TOUR_PLAY_SCRIPT = `
       } else fail(n);
     });
   }
+  function rateNow() { return api.rate > 0 ? Math.min(4, Math.max(0.25, api.rate)) : 1; }
   /** While a stop plays by its voice, the voice is the clock. */
   function follow(d) {
     if (tour().moving()) { hush(); return; }    // the voice starts when the stop's move has come to rest
@@ -421,11 +431,20 @@ export const TOUR_PLAY_SCRIPT = `
       if (performance.now() - vo.starting > 5000) fail(st.stop);
       return;
     }
-    if (vo.cur === st.stop && !audio.paused) { st.t = Math.min(d, audio.currentTime); return; }
+    if (vo.cur === st.stop && !audio.paused) {
+      if (audio.playbackRate !== rateNow()) audio.playbackRate = rateNow();
+      st.t = Math.min(d, audio.currentTime);
+      return;
+    }
     if (st.t < d) say();
   }
   if (audio) {
-    audio.addEventListener('ended', function () { vo.done = true; });
+    audio.addEventListener('ended', function () { vo.done = true; vo.want = false; });
+    // Paused from outside the page (the browser's media controls, a headset's button, a headset unplugged,
+    // a call): play pauses too, or the next frame would start the voice again. Play resumes it.
+    audio.addEventListener('pause', function () {
+      if (vo.want && audio.paused && !audio.ended && st.playing && vo.cur === st.stop) pause();
+    });
     audio.addEventListener('error', function () { if (vo.cur >= 0 && audio.getAttribute('src')) fail(vo.cur); });
   }
   /**
@@ -494,7 +513,7 @@ export const TOUR_PLAY_SCRIPT = `
     st.last = now;
     // a stop ends when its words have been read and its move has come to rest
     if (st.t >= d && !tour().moving()) {
-      if (st.stop >= data.length - 1) { st.playing = false; st.t = d; }   // rests on the end
+      if (st.stop >= data.length - 1) { hush(); st.playing = false; st.t = d; }   // rests on the end
       else go(st.stop + 1, true);
     }
     render();
@@ -510,6 +529,7 @@ export const TOUR_PLAY_SCRIPT = `
   document.addEventListener('tour:stop', function (e) {
     var n = e.detail ? e.detail.index : -1;
     hush();   // the voice of the stop play is leaving stops here; the next stop's starts once its move rests
+    if (vo.noted >= 0 && n !== vo.noted) { vo.noted = -1; note(''); }   // that note was about the stop left
     if (n < 0) { st.on = false; st.playing = false; st.stop = -1; st.t = 0; pendingT = null; halt(); note(''); render(); return; }
     st.stop = n;
     st.t = pendingT === null ? 0 : clampT(n, pendingT);
@@ -584,7 +604,7 @@ export const TOUR_PLAY_SCRIPT = `
   var api = window.__tourPlay = {
     play: play, pause: pause, seek: seek,
     /** T-72: the sound on or off; with it off, the captions carry the tour. */
-    sound: setSound,
+    sound: function (on) { return setSound(on === undefined ? true : on); },
     /** The clock's speed: 1 is real time. For checks and clips only. */
     rate: 1,
     state: function () {

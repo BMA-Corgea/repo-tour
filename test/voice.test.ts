@@ -378,7 +378,7 @@ describe('repo-tour tour --voice: the page', () => {
   it('past the inline budget, each stop\'s MP3 goes in a folder named for the page, beside it, and the line says so', async () => {
     const cache = fresh('cache');
     const out = fresh('out');
-    const view = path.join(out, 'my tour.html');
+    const view = path.join(out, "it's my tour (1).html");
     const r = await cli(['tour', smallRepo(), '--voice', '--no-write', '--no-interpret', '--view', view],
       { REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: cache, REPO_TOUR_VOICE_INLINE_BYTES: '1' });
     expect(r.code, r.out).toBe(0);
@@ -386,11 +386,11 @@ describe('repo-tour tour --voice: the page', () => {
     expect(voice.length).toBeGreaterThan(0);
     voice.forEach((v, i) => {
       const name = `stop-${String(i + 1).padStart(3, '0')}.mp3`;
-      expect(v!.src).toBe(`my%20tour.voice/${name}`);
-      const beside = path.join(out, 'my tour.voice', name);
+      expect(v!.src).toBe(`it%27s%20my%20tour%20%281%29.voice/${name}`);
+      const beside = path.join(out, "it's my tour (1).voice", name);
       expect(fs.readFileSync(beside).equals(fs.readFileSync(path.join(cache, v!.key, 'narration.mp3')))).toBe(true);
     });
-    expect(r.out).toMatch(new RegExp(`voice\\s+${voice.length} stops: ${voice.length} voiced; stops? 1.* in my tour\\.voice/, past the 12 MB inline budget`));
+    expect(r.out).toMatch(new RegExp(`voice\\s+${voice.length} stops: ${voice.length} voiced; stops? 1.* in it's my tour \\(1\\)\\.voice/, past the 12 MB inline budget`));
   }, 60_000);
 
   it('a voice cache that cannot be written: the tour still builds, and one line says why', async () => {

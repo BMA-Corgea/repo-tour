@@ -11,7 +11,7 @@
  *   - Back, Next, a jump and a seek re-sync the voice to the stop and the time play is at;
  *   - with the sound off, and under reduced motion, the captions still carry the tour;
  *   - a stop whose voice file is missing plays with captions only, and the page says so in one line;
- *   - a hidden tab stops the voice;
+ *   - a hidden tab stops the voice, and so does a pause from outside the page (play pauses with it);
  *   - nothing leaves the machine.
  */
 
@@ -385,6 +385,24 @@ for (const reduced of [false, true]) {
       await setHidden(false);
       await page.waitForTimeout(500);
       expect((await sample(page)).sounding).toBe(false);
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }, 60_000);
+
+    it('paused from outside the page (media keys, a headset): play pauses too, and Play goes on from there', async () => {
+      const { ctx, page, errors } = await openTour(reduced);
+      await pressPlay(page);
+      await until(page, '(() => { const a = document.getElementById("tvoice"); return !a.paused && a.currentTime > 1; })()');
+      await page.evaluate(() => (document.getElementById('tvoice') as HTMLAudioElement).pause());
+      await page.waitForTimeout(600);
+      const held = await sample(page);
+      expect(held.sounding, 'the voice started again on its own').toBe(false);
+      expect(held.playing).toBe(false);
+      await page.locator('#tplaybtn').click();
+      await until(page, '(() => { const a = document.getElementById("tvoice"); return !a.paused; })()');
+      const on = await sample(page);
+      expect(on.stop).toBe(held.stop);
+      expect(Math.abs(on.audioT - held.audioT)).toBeLessThan(0.5);
       expect(errors).toEqual([]);
       await ctx.close();
     }, 60_000);

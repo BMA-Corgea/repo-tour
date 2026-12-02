@@ -27,7 +27,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { inert } from './inert.js';
-import { ensureSafeDir, writeFileSafely } from './safefile.js';
+import { ensureSafeDir, writeFileSafely, CacheWriteRefused } from './safefile.js';
 
 export const VOICE = 'am_michael';
 export const SPEED = 1.0;
@@ -220,6 +220,11 @@ export interface PageVoice {
 export interface BesideFile { stop: number; name: string; mp3: string }
 
 /** The folder a page's voice goes in when it is past the budget: the page's own name, `view.html` -> `view.voice`. */
+/** A path part as the page names it: every character but `A-Za-z0-9._~-` percent-encoded (the page's src rule). */
+function pageUrlPart(s: string): string {
+  return encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
 export function voiceFolderFor(page: string): string {
   return path.basename(page).replace(/\.html?$/i, '') + '.voice';
 }
@@ -239,7 +244,7 @@ export function pageVoices(
     if (where[i] === 'beside') {
       const name = `stop-${String(i + 1).padStart(3, '0')}.mp3`;
       beside.push({ stop: i + 1, name, mp3: v.mp3 });
-      return { ...base, src: `${encodeURIComponent(folder)}/${name}` };
+      return { ...base, src: `${pageUrlPart(folder)}/${name}` };
     }
     try {
       return { ...base, src: 'data:audio/mpeg;base64,' + fs.readFileSync(v.mp3).toString('base64') };
@@ -259,8 +264,14 @@ export function writeVoiceBeside(pageDir: string, folder: string, files: BesideF
   if (!files.length) return;
   const dir = path.join(pageDir, folder);
   if (cacheRoot) ensureSafeDir(cacheRoot, dir);
-  else fs.mkdirSync(dir, { recursive: true });
-  for (const f of files) writeFileSafely(dir, f.name, fs.readFileSync(f.mp3));
+  try {
+    if (!cacheRoot) fs.mkdirSync(dir, { recursive: true });
+    for (const f of files) writeFileSafely(dir, f.name, fs.readFileSync(f.mp3));
+  } catch (err) {
+    // a full disk, a folder that cannot be written, an MP3 gone from the voice cache: one line, never a crash
+    if (err instanceof CacheWriteRefused) throw err;
+    throw new CacheWriteRefused(`the voice folder ${dir} could not be written (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`);
+  }
 }
 
 // ------------------------------------------------------------------ running the kit

@@ -98,8 +98,9 @@ export function saveTour(
   ensureSafeDir(path.join(root, CACHE_DIR), dir);
 
   const page = path.join(dir, 'index.html');
-  writeFileSafely(dir, 'index.html', html);
+  // the voice first: a voice folder that cannot be written leaves no new page beside an old record
   if (voiceBeside) writeVoiceBeside(dir, voiceBeside.folder, voiceBeside.files, path.join(root, CACHE_DIR));
+  writeFileSafely(dir, 'index.html', html);
 
   const record: TourRecord = { ...meta, id, page, generatedAt };
   writeFileSafely(dir, 'tour.json', JSON.stringify(record, null, 2));
