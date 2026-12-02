@@ -18,7 +18,8 @@ import type { CodeStep } from './codetour.js';
 import type { Architecture } from './architecture.js';
 import { baseCss, alternateCss, skinPicker, skinScript } from './skins.js';
 import { TOUR_MOTION_CSS, TOUR_MOTION_SCRIPT } from './tourmotion.js';
-import { TOUR_PLAY_CSS, TOUR_PLAY_HTML, TOUR_PLAY_SCRIPT, playTimeline } from './tourplay.js';
+import { TOUR_PLAY_CSS, TOUR_PLAY_HTML, TOUR_PLAY_SCRIPT, playTimeline, voicedTimeline } from './tourplay.js';
+import type { PageVoice } from './voice.js';
 import { narrate } from './narrate.js';
 import { repoSlug } from './pr.js';
 import { askPanelScript, askPanelHtml, ASK_CSS } from './askpanel.js';
@@ -46,6 +47,11 @@ export interface RepoViewOptions {
     repoPath: string;
     builtAt: string;
   };
+  /**
+   * T-72: each stop's voice, in tour order (null for a stop with none). A voiced stop plays its voice, and its
+   * beats on play's clock are the voice's. A voice made for other beats than the stop's is left out.
+   */
+  voice?: (PageVoice | null)[];
 }
 
 interface EmbeddedFile {
@@ -62,7 +68,7 @@ function escapeHtml(s: string): string {
 }
 
 function embedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c');
+  return (JSON.stringify(value) ?? 'null').replace(/</g, '\\u003c');
 }
 
 /**
@@ -117,7 +123,7 @@ function liveReloadScript(): string {
 function freshnessScript(repoPath: string, builtAt: string): string {
   return `
 (function () {
-  var repo = ${JSON.stringify(repoPath)};
+  var repo = ${embedJson(repoPath)};
 
   // This script is inlined in <head> — the same place the skin script has to run so a
   // chosen skin never flashes — so there is no <body> to append to yet.
@@ -149,7 +155,7 @@ function freshnessScript(repoPath: string, builtAt: string): string {
         if (me.running) { state = 'building'; show('rebuilding this tour…'); return; }
 
         // A build finished that is newer than the page being read: offer it, do not take it.
-        if (state === 'building' && me.built && me.built.builtAt > ${JSON.stringify(builtAt)}) {
+        if (state === 'building' && me.built && me.built.builtAt > ${embedJson(builtAt)}) {
           state = 'ready';
           show('a newer tour is ready <button type="button" data-go>Show it</button>', 'ready');
           return;
@@ -1103,7 +1109,7 @@ function prTabScript(repoPath: string): string {
   var count = document.getElementById('prcount');
   if (!tab || !count) return;
   function poll() {
-    fetch('/api/prs?path=' + encodeURIComponent(${JSON.stringify(repoPath)}), { cache: 'no-store' })
+    fetch('/api/prs?path=' + encodeURIComponent(${embedJson(repoPath)}), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d && d.building && d.building.length) {
@@ -1132,6 +1138,9 @@ export function renderRepoView(result: DigestResult, opts: RepoViewOptions): str
     const n = narrate(s);
     return { ...s, summary: n.summary, expandable: n.expandable };
   });
+
+  // T-71's caption beats, re-timed by each stop's voice where it has one (T-72)
+  const played = voicedTimeline(playTimeline(narratedSteps), opts.voice ?? []);
 
   const m = result.manifest;
   const root = m.root;
@@ -1392,7 +1401,8 @@ ${unreadBar(unparsed)}
   stops: narratedSteps.map((s, i) => ({ index: i, title: s.title })),
 })};</script>
 <script>window.__STEPS__ = ${embedJson(narratedSteps)};</script>
-<script>window.__PLAY__ = ${embedJson(playTimeline(narratedSteps))};</script>
+<script>window.__PLAY__ = ${embedJson(played.timeline)};</script>
+<script>window.__VOICE__ = ${embedJson(played.voice)};</script>
 <script>window.__TOPFILE__ = ${embedJson(topFileOf)};</script>
 <script>${HIGHLIGHTER}</script>
 <script>${APP}</script>

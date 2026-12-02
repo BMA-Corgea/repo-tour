@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CACHE_DIR } from './digest.js';
 import { ensureSafeDir, writeFileSafely } from './safefile.js';
+import { writeVoiceBeside, type BesideFile } from './voice.js';
 
 export interface TourRecord {
   id: string;
@@ -29,6 +30,8 @@ export interface TourRecord {
   architectureStops: number;
   files: string[];
   interpreted: boolean;
+  /** T-72: the stops read aloud, when the tour was built with --voice */
+  voice?: { voiced: number; stops: number };
   /** absolute path of the generated page */
   page: string;
 }
@@ -85,6 +88,8 @@ export function saveTour(
   html: string,
   meta: Omit<TourRecord, 'id' | 'page' | 'generatedAt'>,
   generatedAt: string,
+  /** T-72: the stops' MP3s that went past the page's inline budget, in the folder the page names */
+  voiceBeside?: { folder: string; files: BesideFile[] },
 ): TourRecord {
   const id = meta.head ? meta.head.slice(0, 10) : 'working';
   const dir = path.join(toursDir(root), id);
@@ -93,6 +98,8 @@ export function saveTour(
   ensureSafeDir(path.join(root, CACHE_DIR), dir);
 
   const page = path.join(dir, 'index.html');
+  // the voice first: a voice folder that cannot be written leaves no new page beside an old record
+  if (voiceBeside) writeVoiceBeside(dir, voiceBeside.folder, voiceBeside.files, path.join(root, CACHE_DIR));
   writeFileSafely(dir, 'index.html', html);
 
   const record: TourRecord = { ...meta, id, page, generatedAt };
