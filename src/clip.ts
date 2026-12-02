@@ -2,7 +2,7 @@
  * T-73: a stretch of a tour as a clip, with its voice: `repo-tour clip <tour> [--stops A-B]`.
  *
  * repo-tour records nothing itself. The motion kit's clip.mjs (app-template, skills/motion-kit/reference/clip.mjs,
- * planned against `a1e7917`) records any page that mounts a player as `MotionKit.players[id]` (`duration`,
+ * checked against `87ac3bc`; found at REPO_TOUR_CLIP, else in the installed kit) records any page that mounts a player as `MotionKit.players[id]` (`duration`,
  * `seek(t)` awaited frame by frame, `pause()`, `scene.beats`, `scene.narration`, and a host with `.mk-cap` and
  * `.mk-bar`), then muxes the frames with a narration folder (`timings.json` plus its `master` WAV) and checks the
  * result by decoding it. This module prepares what clip.mjs is handed:
@@ -12,13 +12,21 @@
  *   - the sound: each stop's kit master (T-72's cache) laid end to end in plain JS, every stop exactly as long as
  *     the page plays it, silence for a stop with no voice, and a `timings.json` in the kit's shape;
  *   - the page: the tour with a small shim appended that wraps the stage in `<figure id="tour-clip">` and mounts
- *     it as the kit's player over play mode's `window.__tourPlay` (T-71).
+ *     it as the kit's player over play mode's `window.__tourPlay` (T-71). The figure is the stop line ("Stop 3 of
+ *     30 · its title"), the stage at a fixed height (so it keeps its size when clip.mjs sizes the window to it, and
+ *     a 960-px-wide clip fits a 1080p frame at 2x), and one caption; play mode's own bar is hidden in it.
+ *
+ * Then `runClip` hands the page to clip.mjs, with repo-tour's own playwright-core as its PW_DIR.
  *
  * Stop changes in the clip are cuts: clip.mjs records under reduced motion, and T-70's moves cannot be set to a time.
+ * clip.mjs's `--motion` is never passed: glides in a clip are a later ticket.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { inert } from './inert.js';
 
 /** A refusal said to the reader as it is: one line, nothing written. */
@@ -274,9 +282,13 @@ export function joinVoice(stops: ClipStop[], out: string): Joined | null {
 
 // ------------------------------------------------------------------ the page
 
-/** The page's play timeline (`window.__PLAY__`, T-71), or null for a page built before play mode. */
+/**
+ * The page's play timeline (`window.__PLAY__`, T-71), or null for a page built before play mode. Read from the
+ * script element the page writes for it, never from the first mention: the toured code can say `window.__PLAY__`
+ * too (a tour of repo-tour itself does), but it reaches the page with `<` escaped, so it cannot open a script.
+ */
 export function readPlay(html: string): PlayStop[] | null {
-  const m = /window\.__PLAY__\s*=\s*([\s\S]*?);?\s*<\/script>/.exec(html);
+  const m = /<script>\s*window\.__PLAY__\s*=\s*([\s\S]*?);?\s*<\/script>/.exec(html);
   if (!m) return null;
   let v: unknown;
   try { v = JSON.parse(m[1]!); } catch { return null; }
@@ -314,7 +326,12 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
     var fig = document.createElement('figure');
     fig.id = ${JSON.stringify(SCENE_ID)};
     col.parentNode.insertBefore(fig, col);
+    var head = document.createElement('p'); head.className = 'tc-stop'; fig.appendChild(head);
     fig.appendChild(col);
+    function stopLine(index) {
+      var s = typeof tour.step === 'function' ? tour.step() : null;
+      head.textContent = 'Stop ' + (index + 1) + ' of ' + COUNT + (s && s.title ? ' \u00b7 ' + s.title : '');
+    }
     var cap = document.createElement('p'); cap.className = 'mk-cap'; fig.appendChild(cap);
     var bar = document.createElement('div'); bar.className = 'mk-bar'; fig.appendChild(bar);
     function at(t) {
@@ -332,7 +349,7 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
       seek: function (t) {
         var a = at(t);
         cap.textContent = a.text;
-        return Promise.resolve(play.seek(a.index, a.local)).then(function () { cap.textContent = a.text; });
+        return Promise.resolve(play.seek(a.index, a.local)).then(function () { cap.textContent = a.text; stopLine(a.index); });
       }
     };
     window.MotionKit = { players: {} };
@@ -342,7 +359,18 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
 })();`;
 }
 
-const CLIP_CSS = `#${SCENE_ID}{margin:0;background:var(--bg,#0d1117)}
+/**
+ * The stage's height in the clip, in CSS px. The page sizes it from the window's height (T-71), and clip.mjs sizes
+ * the window to the figure before it records, so in the clip it is fixed. With the stop line and a two-line caption,
+ * a 960-px-wide figure is under 540 px: 1080 at 2x, which a phone plays at H.264 level 4.
+ */
+export const CLIP_STAGE_PX = 420;
+
+const CLIP_CSS = `#${SCENE_ID}{margin:0;background:var(--bg,#fff);color:var(--ink,inherit)}
+#${SCENE_ID} #stage{--stage-h:${CLIP_STAGE_PX}px}
+#${SCENE_ID} .tplay{display:none}
+#${SCENE_ID} .tc-stop{margin:0;padding:8px 16px;font:600 14px/1.4 system-ui,sans-serif;color:var(--muted,inherit);
+white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #${SCENE_ID} .mk-cap{margin:0;padding:12px 16px;font:500 18px/1.4 system-ui,sans-serif;color:inherit}
 #${SCENE_ID} .mk-bar{display:none}`;
 
@@ -397,6 +425,72 @@ export function prepareClip(o: {
   const pagePath = path.join(out, 'clip-page.html');
   fs.writeFileSync(pagePath, clipPage(html, clipShim(play.length, timeline, !!joined)));
   return { page: o.page, out, from, to, count: play.length, timeline, joined, clipPage: pagePath };
+}
+
+// ------------------------------------------------------------------ the recording
+
+/** The kit's clip.mjs: REPO_TOUR_CLIP, else the installed motion kit's. Not there is one line, before anything is written. */
+export function findRecorder(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  const p = env.REPO_TOUR_CLIP || path.join(home, '.claude', 'skills', 'motion-kit', 'reference', 'clip.mjs');
+  let ok = false;
+  try { ok = fs.statSync(p).isFile(); } catch { ok = false; }
+  if (!ok) {
+    throw new ClipRefusal(`no recorder: ${inert(p)} is not there; install the motion kit (its reference/clip.mjs), `
+      + 'or name its clip.mjs in REPO_TOUR_CLIP');
+  }
+  return p;
+}
+
+/** clip.mjs's arguments: the clip page, the out folder, the scene, the rate and width, and the voice when there is one. */
+export function recorderArgs(prep: Pick<PreparedClip, 'clipPage' | 'out' | 'joined'>, fps: number, width: number): string[] {
+  return [prep.clipPage, prep.out, '--scene', SCENE_ID, '--fps', String(fps), '--width', String(width),
+    ...(prep.joined ? ['--narration', path.dirname(prep.joined.timings)] : [])];
+}
+
+/** repo-tour's own package folder, when playwright-core resolves from it: clip.mjs's PW_DIR. */
+function ownPlaywright(): string | null {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  try { createRequire(path.join(root, 'x.js')).resolve('playwright-core/package.json'); return root; } catch { return null; }
+}
+
+/** What clip.mjs wrote, from its clip.json (paths relative to the out folder). */
+export interface Recorded {
+  clip: string; sheet: string; check: string;
+  frames: number | null; size: string | null; videoS: number | null; decode: string | null;
+}
+
+export interface RecordRun {
+  /** clip.mjs's exit: 0 the clip passed its check, 1 a check failed, 2 it could not run (null: it was stopped) */
+  code: number | null;
+  /** its own words, each line inert */
+  said: string[];
+  seconds: number;
+  recorded: Recorded | null;
+}
+
+/** Runs the kit's clip.mjs over the prepared page. It takes minutes: a frame per 1/fps of the range. */
+export function runClip(prep: PreparedClip, o: { fps: number; width: number; recorder: string }): RecordRun {
+  const t0 = Date.now();
+  const pw = ownPlaywright();
+  const r = spawnSync(process.execPath, [o.recorder, ...recorderArgs(prep, o.fps, o.width)], {
+    encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, ...(pw ? { PW_DIR: pw } : {}) },
+  });
+  const said = `${r.stdout ?? ''}\n${r.stderr ?? ''}${r.error ? `\n${r.error.message}` : ''}`
+    .split('\n').map((l) => l.trimEnd()).filter(Boolean).map(inert);
+  let recorded: Recorded | null = null;
+  if (r.status === 0) {
+    const check = path.join(prep.out, 'clip.json');
+    let rep: Record<string, unknown> = {};
+    try { rep = JSON.parse(fs.readFileSync(check, 'utf8')); } catch { rep = {}; }
+    const at = (v: unknown, d: string): string => path.resolve(prep.out, typeof v === 'string' && v ? v : d);
+    const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    recorded = {
+      clip: at(rep.clip, 'clip.mp4'), sheet: at(rep.sheet, 'clip-sheet.png'), check,
+      frames: num(rep.frames), size: typeof rep.size === 'string' ? rep.size : null, videoS: num(rep.video_s),
+      decode: typeof rep.decode === 'string' ? rep.decode : null,
+    };
+  }
+  return { code: r.status, said, seconds: (Date.now() - t0) / 1000, recorded };
 }
 
 /** A length as a reader says it: "5.5 s", "4 min 12 s". */

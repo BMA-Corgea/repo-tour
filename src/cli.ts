@@ -60,7 +60,7 @@ import { runPrFlow } from './prflow.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
-import { prepareClip, repoOfPage, spoken, ClipRefusal } from './clip.js';
+import { prepareClip, repoOfPage, spoken, findRecorder, runClip, ClipRefusal } from './clip.js';
 
 interface Args {
   command: string;
@@ -404,7 +404,9 @@ async function main(): Promise<void> {
     }
     const repo = rec ? { name: rec.repoName, path: rec.repoPath } : repoOfPage(page);
     let prep: ReturnType<typeof prepareClip>;
+    let recorder: string;
     try {
+      recorder = findRecorder();
       prep = prepareClip({
         page, stops: args.stops, out: args.out, fps: args.fps, width: args.width, repoName: repo.name, repoPath: repo.path,
       });
@@ -420,9 +422,24 @@ async function main(): Promise<void> {
     console.log(`  voice              ${prep.joined
       ? `${prep.joined.voiced.length} of ${prep.timeline.stops.length} stops voiced${prep.joined.silent.length ? `; silent: ${prep.joined.silent.join(', ')}` : ''}`
       : 'none: this tour has no voice, so the clip is captions only'}`);
-    // Step 2 runs the motion kit's clip.mjs over the clip page here.
-    console.log('  recording          not yet: the recorder comes with play mode (T-73, step 2)\n');
-    return;
+    const frames = Math.ceil(prep.timeline.duration * args.fps - 1e-9) + 1;
+    console.log(`  recording          ${frames} frames at ${args.fps} fps, through the motion kit's clip.mjs; this takes minutes`);
+    const run = runClip(prep, { fps: args.fps, width: args.width, recorder });
+    if (run.code === 0 && run.recorded) {
+      const r = run.recorded;
+      console.log(`  clip               ${inert(r.clip)}`);
+      console.log(`  contact sheet      ${inert(r.sheet)}`);
+      console.log(`  check              ${inert(r.check)}`);
+      console.log(`  recorded           ${r.frames ?? '?'} frames, ${inert(r.size ?? '?')}, ${r.videoS === null ? '?' : spoken(r.videoS)}; `
+        + `decoded ${inert(r.decode ?? '?')}, in ${spoken(run.seconds)}\n`);
+      return;
+    }
+    const failed = run.code === 1;
+    console.error(`repo-tour clip: ${failed
+      ? 'the recording failed its check; the motion kit\'s clip.mjs said:'
+      : `the recorder could not run${run.code === null ? ' (it was stopped)' : ''}; the motion kit's clip.mjs said:`}`);
+    for (const l of run.said) console.error(`  ${l}`);
+    process.exit(failed ? 1 : 2);
   }
 
   if (args.command !== 'digest' && args.command !== 'tour' && args.command !== 'inspect' && args.command !== 'plan') {
