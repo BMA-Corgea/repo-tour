@@ -429,14 +429,25 @@ async function main(): Promise<void> {
     console.log(`  stops              ${prep.from} to ${prep.to} of ${prep.count}, ${spoken(prep.timeline.duration)}`);
     console.log(`  out                ${inert(prep.out)}`);
     console.log(`  clip page          ${inert(prep.clipPage)}`);
-    const lost = prep.voiceLost.length
-      ? `${prep.voiceLost.length === 1 ? `stop ${prep.voiceLost[0]}’s voice is` : `stops ${prep.voiceLost.join(', ')}’ voices are`}`
-        + ` not in the voice cache (${inert(prep.voiceCache ?? '')})`
-      : '';
+    const and = (ns: number[]): string => (ns.length === 1 ? `${ns[0]}` : `${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}`);
+    const whose = (ns: number[], tail: string): string =>
+      (ns.length === 1 ? `stop ${ns[0]}’s voice ${tail.replace('$are', 'is')}` : `the voices of stops ${and(ns)} ${tail.replace('$are', 'are')}`);
+    const damaged = prep.voiceDamaged.map((d) => d.stop);
+    const notes = [
+      prep.voiceLost.length ? whose(prep.voiceLost, `$are not in the voice cache (${inert(prep.voiceCache ?? '')})`) : '',
+      damaged.length ? whose(damaged, 'in the cache $are damaged') : '',
+    ].filter(Boolean).join('; ');
+    const range = prep.timeline.stops.map((s) => s.stop);
     console.log(`  voice              ${prep.joined
       ? `${prep.joined.voiced.length} of ${prep.timeline.stops.length} stops voiced`
-        + `${prep.joined.silent.length ? `; silent: ${prep.joined.silent.join(', ')}` : ''}${lost ? `; ${lost}` : ''}`
-      : lost ? `none: ${lost}, so the clip is captions only` : 'none: this tour has no voice, so the clip is captions only'}`);
+        + `${prep.joined.silent.length ? `; silent: ${prep.joined.silent.join(', ')}` : ''}${notes ? `; ${notes}` : ''}`
+      : notes ? `none: ${notes}, so the clip is captions only`
+      : prep.tourVoiced
+        ? `none in this range: ${range.length === 1 ? `stop ${range[0]} has` : `stops ${and(range)} have`} no voice, so the clip is captions only`
+        : 'none: this tour has no voice, so the clip is captions only'}`);
+    for (const d of prep.voiceDamaged) {
+      console.log(`                     stop ${d.stop}’s voice ${inert(d.why)}: delete ${inert(d.folder)}, then rebuild the tour with --voice`);
+    }
     const frames = Math.ceil(prep.timeline.duration * args.fps - 1e-9) + 1;
     console.log(`  recording          ${frames} frames at ${args.fps} fps, through the motion kit's clip.mjs; this takes minutes`);
     const run = await runClip(prep, { fps: args.fps, width: args.width, recorder });
