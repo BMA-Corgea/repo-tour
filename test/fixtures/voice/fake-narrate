@@ -2,7 +2,7 @@
 // A stand-in for the motion kit's reference/narrate, for T-72's tests. Same call, same exit codes, same files:
 //   fake-narrate <script.json> <out folder>
 // exit 0: writes timings.json, narration.mp3 (a fixture tone), narration.wav (a short silent master), narration.js
-// exit 1: a beat containing "UNSAYABLE" never matches; writes narrate-failed.json and names the beat on stderr
+// exit 1: a beat containing "unsayable" (any case) never matches; writes narrate-failed.json and names the beat on stderr
 // exit 2: FAKE_NARRATE_CANNOT is set ("no voice lab"), as narrate does when it cannot run
 // Each call appends its script path to FAKE_NARRATE_LOG when that is set, so a test can count calls.
 import fs from 'node:fs';
@@ -17,7 +17,7 @@ if (process.env.FAKE_NARRATE_CANNOT) {
 }
 const script = JSON.parse(fs.readFileSync(scriptPath, 'utf8'));
 fs.mkdirSync(out, { recursive: true });
-const bad = script.beats.findIndex((b) => b.includes('UNSAYABLE'));
+const bad = script.beats.findIndex((b) => /unsayable/i.test(b));
 if (bad >= 0) {
   fs.writeFileSync(path.join(out, 'narrate-failed.json'), JSON.stringify([{ n: bad + 1, text: script.beats[bad] }]));
   process.stderr.write(`narrate: FAIL beat ${bad + 1}: no take of 5 matched the script.\n`);

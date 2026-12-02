@@ -29,6 +29,8 @@ export interface TourRecord {
   architectureStops: number;
   files: string[];
   interpreted: boolean;
+  /** T-72: the stops read aloud, when the tour was built with --voice */
+  voice?: { voiced: number; stops: number };
   /** absolute path of the generated page */
   page: string;
 }

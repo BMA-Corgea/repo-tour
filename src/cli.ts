@@ -60,6 +60,8 @@ import { runPrFlow } from './prflow.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
+import { narrate as narrateStop } from './narrate.js';
+import { voiceStops, voiceLine, defaultNarrate, savedTourServes, type VoiceResult } from './voice.js';
 
 interface Args {
   command: string;
@@ -74,6 +76,8 @@ interface Args {
   port: number;
   /** rebuild even when a tour for this exact commit already exists */
   fresh: boolean;
+  /** `tour` only (T-72): read each stop aloud with the motion kit's narrate; off unless asked for */
+  voice: boolean;
   /** which LLM writes the explanations; null uses the stored choice */
   provider: string | null;
   /**
@@ -104,7 +108,7 @@ interface Args {
 function parseArgs(argv: string[]): Args {
   const args: Args = {
     command: argv[0] ?? 'help', target: '.', top: 25, write: true, json: false,
-    view: null, maxRows: 750, interpret: true, model: DEFAULT_MODEL, fresh: false, port: 7788, state: null, provider: null,
+    view: null, maxRows: 750, interpret: true, model: DEFAULT_MODEL, fresh: false, voice: false, port: 7788, state: null, provider: null,
     pr: null, base: null, head: null, noCold: false, planInterpret: false, cachedOnly: false,
   };
   const rest = argv.slice(1);
@@ -119,6 +123,7 @@ function parseArgs(argv: string[]): Args {
     else if (a === '--interpret') { args.planInterpret = true; }
     else if (a === '--cached-only') { args.cachedOnly = true; }
     else if (a === '--fresh') { args.fresh = true; }
+    else if (a === '--voice') { args.voice = true; }
     else if (a === '--port') { args.port = Number(rest[++i] ?? 7788); }
     else if (a === '--state') { args.state = rest[++i] ?? null; }
     else if (a === '--model') { args.model = rest[++i] ?? DEFAULT_MODEL; }
@@ -378,6 +383,7 @@ async function main(): Promise<void> {
   if (args.command !== 'digest' && args.command !== 'tour' && args.command !== 'inspect' && args.command !== 'plan') {
     console.log('usage: repo-tour digest <path> [--top N] [--view FILE] [--max-rows N] [--no-write] [--json]');
     console.log('       repo-tour tour <path> [--view FILE] [--no-write]        the repo page + a tour of the code');
+    console.log('              [--voice]                                        read each stop aloud (needs the voice lab)');
     console.log('       repo-tour plan <path> [--json] [--interpret [--cached-only]]   digest -> BuildPlan: the ordered decision list');
     console.log('       repo-tour inspect <path> [--view FILE] [--top N]        the digest quality view (scores, signals)');
     console.log('       repo-tour serve [--port N] [--state FILE]               THE APP: load repos, refresh to see changes');
@@ -394,7 +400,7 @@ async function main(): Promise<void> {
     const abs = path.resolve(args.target);
     const head = headOf(abs);
     const existing = newestFor(abs);
-    if (head && existing && existing.head === head && !isDirty(abs)) {
+    if (head && existing && existing.head === head && !isDirty(abs) && savedTourServes(existing, args.voice)) {
       console.log(`\n  This commit already has a tour, and nothing has changed since.`);
       console.log(`  ${existing.stops} stops · made ${existing.generatedAt.slice(0, 16).replace('T', ' ')}`);
       console.log(`\n  ${inert(existing.page)}`);
@@ -582,6 +588,23 @@ async function main(): Promise<void> {
     console.log(`  added / deleted    ${padStart(inc.added + ' / ' + inc.deleted, 8)}`);
   }
 
+  // T-72: each stop read aloud, only when asked for. The kit's narrate does the voicing; a machine without the
+  // voice lab gets the same page as without --voice, and one line saying so.
+  let voice: VoiceResult | null = null;
+  if (codeTour && args.voice) {
+    // Until T-71's caption beats land, a stop is one beat: its short text, as the page shows it before a press.
+    const beats = tourSteps.map((s) => [narrateStop(s).summary]);
+    const cacheDir = process.env.REPO_TOUR_VOICE_CACHE
+      || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.cache', 'voice');
+    const tty = process.stderr.isTTY;
+    voice = await voiceStops(beats, {
+      cacheDir,
+      narrate: defaultNarrate(),
+      onVoicing: (n, of) => { if (tty) process.stderr.write(`\r  voicing stop ${n} of ${of}, one at a time…   `); },
+    });
+    if (tty) process.stderr.write('\r\x1b[K');
+  }
+
   // Criterion 8: a self-contained HTML view the human can open and browse.
   const viewPath = args.view !== null && args.view !== ''
     ? path.resolve(args.view)
@@ -600,6 +623,9 @@ async function main(): Promise<void> {
     if (viewWritten) {
       const kb = Math.round(Buffer.byteLength(viewHtml, 'utf8') / 1024);
       console.log(`\n  view               ${viewPath}  (${kb} KB, self-contained)`);
+    }
+    if (codeTour) {
+      console.log(`  voice              ${voice ? voiceLine(voice) : 'none (add --voice to read each stop aloud)'}`);
     }
 
     // Tours are entities, not loose files: record this one and refresh the library.
@@ -620,6 +646,7 @@ async function main(): Promise<void> {
           architectureStops: tourSteps.filter((s) => s.architecture).length,
           files: codeTour.itinerary,
           interpreted: tourSteps.some((s) => s.interpreted),
+          ...(voice ? { voice: { voiced: voice.stops.filter(Boolean).length, stops: voice.stops.length } } : {}),
         },
         new Date().toISOString(),
       );
