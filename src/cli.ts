@@ -36,11 +36,16 @@ import { band } from './prtour.js';
  * path the user gave is written as given. Returns false (after one plain line) when a cache write was
  * refused, so the caller skips what depended on the file.
  */
-function writeOutput(out: string, repoRoot: string, content: string): boolean {
+/** The toured repository's `.repo-tour/` cache root when `out` is inside it, else null. */
+function cacheRootFor(out: string, repoRoot: string): string | null {
   const cacheRoot = path.join(repoRoot, CACHE_DIR);
   const rel = path.relative(cacheRoot, out);
-  const insideCache = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-  if (insideCache) {
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel) ? cacheRoot : null;
+}
+
+function writeOutput(out: string, repoRoot: string, content: string): boolean {
+  const cacheRoot = path.join(repoRoot, CACHE_DIR);
+  if (cacheRootFor(out, repoRoot)) {
     try {
       ensureSafeDir(cacheRoot, path.dirname(out));
       writeFileSafely(path.dirname(out), path.basename(out), content);
@@ -61,7 +66,11 @@ import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
 import { narrate as narrateStop } from './narrate.js';
-import { voiceStops, voiceLine, defaultNarrate, savedTourServes, type VoiceResult } from './voice.js';
+import {
+  voiceStops, voiceLine, defaultNarrate, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
+  type VoiceResult, type BesideFile, type PageVoice,
+} from './voice.js';
+import { playTimeline } from './tourplay.js';
 
 interface Args {
   command: string;
@@ -591,9 +600,10 @@ async function main(): Promise<void> {
   // T-72: each stop read aloud, only when asked for. The kit's narrate does the voicing; a machine without the
   // voice lab gets the same page as without --voice, and one line saying so.
   let voice: VoiceResult | null = null;
+  // each stop's caption beats, as the page's play mode shows them (T-71): the voice reads exactly these
+  const beats = playTimeline(tourSteps.map((s) => ({ ...s, summary: narrateStop(s).summary })))
+    .map((t) => t.beats.map((b) => b.text));
   if (codeTour && args.voice) {
-    // Until T-71's caption beats land, a stop is one beat: its short text, as the page shows it before a press.
-    const beats = tourSteps.map((s) => [narrateStop(s).summary]);
     const cacheDir = process.env.REPO_TOUR_VOICE_CACHE
       || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.cache', 'voice');
     const tty = process.stderr.isTTY;
@@ -614,11 +624,17 @@ async function main(): Promise<void> {
       ? path.join(path.resolve(args.target), CACHE_DIR, 'view.html')
       : null;
   if (viewPath) {
+    // T-72: each stop's voice inside the page while the budget lasts; past it, in a folder named for the page
+    const voiceFolder = voiceFolderFor(viewPath);
+    const budget = Number(process.env.REPO_TOUR_VOICE_INLINE_BYTES) || INLINE_BUDGET;   // a test's small budget
+    const placed: { voices: (PageVoice | null)[]; beside: BesideFile[] } | null =
+      voice ? pageVoices(voice, beats, voiceFolder, budget) : null;
     const viewHtml = codeTour
       ? renderRepoView(result, {
           steps: tourSteps,
           itinerary: codeTour.itinerary,
           architecture: arch ?? undefined,
+          ...(placed ? { voice: placed.voices } : {}),
         })
       : renderView(result, { maxRows: args.maxRows, tour: steps });
     const viewWritten = writeOutput(viewPath, path.resolve(args.target), viewHtml);
@@ -626,8 +642,17 @@ async function main(): Promise<void> {
       const kb = Math.round(Buffer.byteLength(viewHtml, 'utf8') / 1024);
       console.log(`\n  view               ${viewPath}  (${kb} KB, self-contained)`);
     }
+    if (viewWritten && placed?.beside.length) {
+      try {
+        writeVoiceBeside(path.dirname(viewPath), voiceFolder, placed.beside, cacheRootFor(viewPath, path.resolve(args.target)));
+      } catch (err) {
+        if (!(err instanceof CacheWriteRefused)) throw err;
+        process.stderr.write(`repo-tour: did not write the voice beside the page — ${err.message}\n`);
+      }
+    }
     if (codeTour) {
-      console.log(`  voice              ${voice ? voiceLine(voice) : 'none (add --voice to read each stop aloud)'}`);
+      const beside = placed?.beside.length ? { beside: placed.beside.map((b) => b.stop), folder: voiceFolder } : undefined;
+      console.log(`  voice              ${voice ? voiceLine(voice, beside) : 'none (add --voice to read each stop aloud)'}`);
     }
 
     // Tours are entities, not loose files: record this one and refresh the library.
@@ -651,6 +676,7 @@ async function main(): Promise<void> {
           ...(voice ? { voice: { voiced: voice.stops.filter(Boolean).length, stops: voice.stops.length } } : {}),
         },
         new Date().toISOString(),
+        placed?.beside.length ? { folder: voiceFolder, files: placed.beside } : undefined,
       );
 
       const all = listTours();

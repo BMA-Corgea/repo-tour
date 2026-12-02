@@ -20,8 +20,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   speakable, voiceScript, voiceKey, fitBudget, voiceStops, voiceLine, savedTourServes, base64Size, KBPS,
-  INLINE_BUDGET, type VoiceResult,
+  INLINE_BUDGET, writeVoiceBeside, voiceFolderFor, type VoiceResult,
 } from '../src/voice.js';
+import { CacheWriteRefused } from '../src/safefile.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FAKE = path.join(REPO_ROOT, 'test', 'fixtures', 'voice', 'fake-narrate');
@@ -341,4 +342,96 @@ describe('repo-tour tour --voice', () => {
     expect(lines, r.out).toHaveLength(1);
     expect(lines[0]).toMatch(/not made: narrate could not run \(narrate: no voice lab venv/);
   }, 60_000);
+});
+
+/** A page's embedded value: `window.<name> = <json>;</script>`. */
+function embedded(html: string, name: string): any {
+  const m = new RegExp(`window\\.${name} = (.*?);</script>`).exec(html);
+  if (!m) throw new Error(`no window.${name} in the page`);
+  return JSON.parse(m[1]!);
+}
+
+describe('repo-tour tour --voice: the page', () => {
+  it('each stop is said as the page\'s caption beats, and the page plays it inline, timed by the voice', async () => {
+    const cache = fresh('cache');
+    const view = path.join(fresh('out'), 'view.html');
+    const r = await cli(['tour', smallRepo(), '--voice', '--no-write', '--no-interpret', '--view', view],
+      { REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: cache });
+    expect(r.code, r.out).toBe(0);
+    const html = fs.readFileSync(view, 'utf8');
+    const play = embedded(html, '__PLAY__') as { duration: number; beats: { t: number; text: string }[] }[];
+    const voice = embedded(html, '__VOICE__') as ({ src: string; key: string } | null)[];
+    expect(voice.length).toBe(play.length);
+    expect(voice.filter(Boolean).length, 'no stop has a voice in the page').toBe(play.length);
+    voice.forEach((v, i) => {
+      expect(v!.src.startsWith('data:audio/mpeg;base64,'), `stop ${i + 1} is not inline`).toBe(true);
+      const t = JSON.parse(fs.readFileSync(path.join(cache, v!.key, 'timings.json'), 'utf8'));
+      // what the voice said is the page's caption beats, one kit beat per caption beat
+      expect(t.beats.map((b: { text: string }) => b.text)).toEqual(voiceScript(play[i]!.beats.map((b) => b.text))!.beats);
+      // and the page's clock for the stop is the voice's
+      expect(play[i]!.duration).toBe(t.duration);
+      expect(play[i]!.beats.map((b) => b.t)).toEqual(t.beats.map((b: { start: number }, j: number) => (j === 0 ? 0 : b.start)));
+    });
+    expect(html).not.toContain('"heard"');
+  }, 60_000);
+
+  it('past the inline budget, each stop\'s MP3 goes in a folder named for the page, beside it, and the line says so', async () => {
+    const cache = fresh('cache');
+    const out = fresh('out');
+    const view = path.join(out, 'my tour.html');
+    const r = await cli(['tour', smallRepo(), '--voice', '--no-write', '--no-interpret', '--view', view],
+      { REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: cache, REPO_TOUR_VOICE_INLINE_BYTES: '1' });
+    expect(r.code, r.out).toBe(0);
+    const voice = embedded(fs.readFileSync(view, 'utf8'), '__VOICE__') as ({ src: string; key: string } | null)[];
+    expect(voice.length).toBeGreaterThan(0);
+    voice.forEach((v, i) => {
+      const name = `stop-${String(i + 1).padStart(3, '0')}.mp3`;
+      expect(v!.src).toBe(`my%20tour.voice/${name}`);
+      const beside = path.join(out, 'my tour.voice', name);
+      expect(fs.readFileSync(beside).equals(fs.readFileSync(path.join(cache, v!.key, 'narration.mp3')))).toBe(true);
+    });
+    expect(r.out).toMatch(new RegExp(`voice\\s+${voice.length} stops: ${voice.length} voiced; stops? 1.* in my tour\\.voice/, past the 12 MB inline budget`));
+  }, 60_000);
+
+  it('a voice cache that cannot be written: the tour still builds, and one line says why', async () => {
+    const blocker = path.join(fresh('cache'), 'a-file');
+    fs.writeFileSync(blocker, 'not a folder');
+    const view = path.join(fresh('out'), 'view.html');
+    const r = await cli(['tour', smallRepo(), '--voice', '--no-write', '--no-interpret', '--view', view],
+      { REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: path.join(blocker, 'voice') });
+    expect(r.code, r.out).toBe(0);
+    expect(fs.existsSync(view)).toBe(true);
+    const lines = r.out.split('\n').filter((l) => /^\s*voice\s/.test(l));
+    expect(lines, r.out).toHaveLength(1);
+    expect(lines[0]).toMatch(/not made: the voice cache .*a-file\/voice cannot be written \(ENOTDIR\)/);
+  }, 60_000);
+});
+
+describe('the voice folder beside a page', () => {
+  it('is named for the page', () => {
+    expect(voiceFolderFor('/x/view.html')).toBe('view.voice');
+    expect(voiceFolderFor('index.html')).toBe('index.voice');
+    expect(voiceFolderFor('/x/my tour.HTM')).toBe('my tour.voice');
+  });
+
+  it('inside a toured repository\'s cache, a committed link at the folder is never written through', () => {
+    const repo = fresh('repo');
+    const away = fresh('away');
+    const cacheRoot = path.join(repo, '.repo-tour');
+    fs.mkdirSync(cacheRoot);
+    fs.symlinkSync(away, path.join(cacheRoot, 'view.voice'));
+    const mp3 = path.join(REPO_ROOT, 'test', 'fixtures', 'voice', 'tone.mp3');
+    let refused = false;
+    try {
+      writeVoiceBeside(cacheRoot, 'view.voice', [{ stop: 1, name: 'stop-001.mp3', mp3 }], cacheRoot);
+    } catch (err) {
+      expect(err).toBeInstanceOf(CacheWriteRefused);
+      refused = true;
+    }
+    expect(fs.readdirSync(away), 'the voice was written through the link').toEqual([]);
+    if (!refused) {
+      expect(fs.lstatSync(path.join(cacheRoot, 'view.voice')).isDirectory()).toBe(true);
+      expect(fs.existsSync(path.join(cacheRoot, 'view.voice', 'stop-001.mp3'))).toBe(true);
+    }
+  });
 });

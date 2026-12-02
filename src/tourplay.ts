@@ -17,7 +17,14 @@
  *   - the clock runs only on screen and in a visible tab: a hidden tab pauses play, and play
  *     resumes only when Play is pressed;
  *   - the caption is `aria-live="polite"`.
- * Captions are this module's whole voice: no sound of any kind.
+ * T-72 adds a voice: a stop that has one is read aloud (the motion kit's narrate, src/voice.ts), and its
+ * beats on the clock are the voice's own (voicedTimeline, below). While the voice sounds, play's clock is
+ * the voice's clock (audio.currentTime), so the caption changes beat when the voice does. The voice starts
+ * once the stop's move has come to rest, and the clock holds at the stop's start until then. Pause stops
+ * the voice; Back, Next, a jump and a seek re-cue it to the stop and the time play is at; a hidden tab or
+ * a stage scrolled away stops it. With the sound off (the Sound control), or a stop with no voice, or a
+ * voice the browser cannot play, the clock runs on its own and the captions carry the tour. Under reduced
+ * motion the moves jump and the voice still reads, as the motion kit does.
  *
  * THE BEAT SHAPE (what the narration ticket, T-72, re-times):
  *   window.__PLAY__ = [{ duration, beats: [{ t, text }] }]   one entry per stop, in tour order
@@ -222,6 +229,54 @@ export function captionBeats(text: string, title = ''): StopTimeline {
   return { duration: +t.toFixed(3), beats };
 }
 
+/** One stop's voice, as voicedTimeline takes it (src/voice.ts's PageVoice). */
+export interface StopVoiceIn {
+  src: string;
+  key: string;
+  /** seconds, the whole track */
+  duration: number;
+  /** each beat's start in the track, seconds */
+  starts: number[];
+  /** the caption beats the voice was made for */
+  beats: string[];
+}
+
+/** What the page is given of a stop's voice: where it is, and its cache key. No words the kit heard. */
+export interface PageVoiceRef { src: string; key: string }
+
+/** A voice MP3 inside the page, or one beside it in the page's `<name>.voice/` folder. Nothing else is played. */
+const VOICE_SRC = /^(?:data:audio\/mpeg;base64,[A-Za-z0-9+/]*={0,2}|[A-Za-z0-9._~%-]*\.voice\/stop-\d{3}\.mp3)$/;
+
+/**
+ * T-72: play's clock re-timed by each stop's voice. A voiced stop's length is its voice's, and each beat
+ * starts when the voice starts reading it (the first beat at 0, so the stop opens on its first words). A
+ * voice is used only when it was made for exactly this stop's caption beats, with starts that rise inside
+ * the track, and a source that is a voice MP3 inside the page or beside it; anything else leaves the stop on
+ * its reading-speed beats, in silence.
+ */
+export function voicedTimeline(
+  timeline: StopTimeline[], voices: ReadonlyArray<StopVoiceIn | null | undefined>,
+): { timeline: StopTimeline[]; voice: (PageVoiceRef | null)[] } {
+  const voice: (PageVoiceRef | null)[] = [];
+  const out = timeline.map((tl, i): StopTimeline => {
+    const v = voices[i];
+    const ok = !!v && typeof v.src === 'string' && VOICE_SRC.test(v.src) && typeof v.key === 'string' &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(v.key) &&
+      Number.isFinite(v.duration) && v.duration > 0 && v.duration < 3600 &&
+      Array.isArray(v.starts) && Array.isArray(v.beats) &&
+      v.starts.length === tl.beats.length && v.beats.length === tl.beats.length &&
+      tl.beats.every((b, j) => b.text === v.beats[j]) &&
+      v.starts.every((t, j) => Number.isFinite(t) && t >= 0 && t < v.duration && (j === 0 || t >= v.starts[j - 1]!));
+    if (!ok) { voice.push(null); return tl; }
+    voice.push({ src: v.src, key: v.key });
+    return {
+      duration: +v.duration.toFixed(3),
+      beats: tl.beats.map((b, j) => ({ t: j === 0 ? 0 : +v.starts[j]!.toFixed(3), text: b.text })),
+    };
+  });
+  return { timeline: out, voice };
+}
+
 /** Play's clock for a whole tour: each stop's short text (`summary`, else `text`) as beats. */
 export function playTimeline(steps: ReadonlyArray<{ title?: string; text?: string; summary?: string }>): StopTimeline[] {
   return steps.map((s) => captionBeats(s.summary || s.text || '', s.title || ''));
@@ -245,6 +300,9 @@ export const TOUR_PLAY_CSS = `
   margin-top:10px; padding:10px 12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
 .tplay[hidden] { display:none; }
 .tplay .btn { flex:none; min-width:92px; }
+.tplay #tsoundbtn[hidden], .tplay .tvnote[hidden] { display:none; }
+.tplay { flex-wrap:wrap; }
+.tplay .tvnote { margin:0; flex:0 0 100%; color:var(--muted); font-size:13px; }
 .tplay .tcap { margin:0; flex:1; min-width:0; min-height:4.2em; font-size:15px; line-height:1.4; color:var(--ink);
   white-space:pre-wrap; overflow-wrap:anywhere; }
 .tplay:not(.on) .tcap { flex:0 0 0; }
@@ -257,20 +315,44 @@ export const TOUR_PLAY_CSS = `
 /** The play region's markup. Fixed text only: the captions are written by the script, as text. */
 export const TOUR_PLAY_HTML = `<div class="tplay" id="tplay">
     <button class="btn primary" id="tplaybtn" type="button" aria-label="Play">▶ Play</button>
+    <button class="btn" id="tsoundbtn" type="button" aria-label="Sound" aria-pressed="true" hidden>Sound: on</button>
     <p class="tcap" id="tcap" aria-live="polite"></p>
     <p class="thint" id="thint">Play runs the tour by itself, with captions. Pause, Back and Next work while it plays.</p>
+    <p class="tvnote" id="tvnote" role="status" hidden></p>
+    <audio id="tvoice" preload="none"></audio>
   </div>`;
 
-/** The timeline. Defines `window.__tourPlay`; reads `window.__PLAY__` and drives `window.__tour`. */
+/**
+ * The timeline. Defines `window.__tourPlay`; reads `window.__PLAY__` (and T-72's `window.__VOICE__`, one
+ * `{ src, key }` or null per stop) and drives `window.__tour`.
+ */
 export const TOUR_PLAY_SCRIPT = `
 (function () {
   var data = window.__PLAY__ || [];
+  var voices = window.__VOICE__ || [];
   var region = document.getElementById('tplay');
   var btn = document.getElementById('tplaybtn');
   var cap = document.getElementById('tcap');
   if (!region || !btn || !cap) return;
   // a tour with no stops has nothing to play: no control to press
   if (!data.length) region.hidden = true;
+
+  // T-72: the voice. One <audio> element, given each voiced stop's track in turn.
+  var audio = document.getElementById('tvoice');
+  var soundBtn = document.getElementById('tsoundbtn');
+  var noteEl = document.getElementById('tvnote');
+  var hasVoice = false;
+  for (var k = 0; k < voices.length; k++) if (voices[k] && voices[k].src) hasVoice = true;
+  if (!audio || !audio.play) hasVoice = false;
+  // sound: the reader's Sound control. cur: the stop whose track the element holds. starting: when the
+  // last play() was asked for, while it has not begun. done: the track ran to its end. blocked: the browser
+  // refused to play sound. bad: stops whose track could not be played.
+  var vo = { sound: true, cur: -1, starting: 0, done: false, blocked: false, bad: {}, primed: false };
+  if (hasVoice) {
+    if (soundBtn) soundBtn.hidden = false;
+    var hintEl = document.getElementById('thint');
+    if (hintEl) hintEl.textContent = 'Play reads the tour aloud, with captions. Pause, Back and Next work while it plays.';
+  }
 
   // on: play has been started in this visit to the tour, so captions show. t: seconds into the stop.
   var st = { on: false, playing: false, stop: -1, t: 0, raf: 0, last: 0, inView: true };
@@ -281,6 +363,105 @@ export const TOUR_PLAY_SCRIPT = `
   function beatAt(beats, t) { var i = 0; for (var j = 0; j < beats.length; j++) if (t >= beats[j].t) i = j; return i; }
   function clampT(n, t) { var d = tl(n).duration; t = +t || 0; return t < 0 ? 0 : (t > d ? d : t); }
   function atEnd() { return st.stop === data.length - 1 && st.t >= tl(st.stop).duration; }
+
+  function voiceOf(n) { var v = voices[n]; return hasVoice && v && v.src && !vo.bad[n] ? v : null; }
+  /** Does stop n play by its voice: it has one that plays, and the sound is on. */
+  function speaking(n) { return vo.sound && !vo.blocked && !!voiceOf(n); }
+  function note(text) { if (noteEl) { noteEl.textContent = text; noteEl.hidden = !text; } }
+  /** Stop the voice. Where it was reading the stop play is at, play's clock keeps the voice's time. */
+  function hush() {
+    if (!audio) return;
+    if (!audio.paused) {
+      if (vo.cur === st.stop && st.stop >= 0 && !vo.starting) st.t = clampT(st.stop, audio.currentTime);
+      audio.pause();
+    }
+    vo.starting = 0;
+    vo.done = false;
+  }
+  function load(n) {
+    if (vo.cur !== n) { vo.cur = n; vo.done = false; audio.src = voices[n].src; }
+  }
+  /** A stop's track could not be played: that stop goes on in captions, and the page says so. */
+  function fail(n) {
+    if (n < 0 || vo.bad[n]) return;
+    vo.bad[n] = true;
+    vo.starting = 0;
+    if (vo.cur === n && !audio.paused) audio.pause();
+    note('Stop ' + (n + 1) + '\u2019s voice could not be played, so it plays with captions only.');
+    kick();
+  }
+  /** Start the voice for the stop play is at, from play's time. */
+  function say() {
+    var n = st.stop;
+    load(n);
+    vo.done = false;
+    if (Math.abs(audio.currentTime - st.t) > 0.05) { try { audio.currentTime = st.t; } catch (e) { /* not loaded yet */ } }
+    audio.playbackRate = api.rate > 0 ? Math.min(4, Math.max(0.25, api.rate)) : 1;
+    vo.starting = performance.now() || 1;
+    var p;
+    try { p = audio.play(); } catch (e) { p = Promise.reject(e); }
+    Promise.resolve(p).then(function () { if (vo.cur === n) vo.starting = 0; }, function (err) {
+      if (vo.cur === n) vo.starting = 0;
+      var name = err && err.name;
+      if (name === 'AbortError') return;   // paused, or moved on, before it began: nothing went wrong
+      if (name === 'NotAllowedError') {
+        vo.blocked = true;
+        note('This browser would not play the voice, so the captions carry the tour. Press Sound to try again.');
+        renderSound();
+        kick();
+      } else fail(n);
+    });
+  }
+  /** While a stop plays by its voice, the voice is the clock. */
+  function follow(d) {
+    if (tour().moving()) { hush(); return; }    // the voice starts when the stop's move has come to rest
+    if (vo.cur === st.stop && vo.done) { st.t = d; return; }
+    if (vo.starting) {
+      // a track that never begins (it will not load) is given up after 5 s; its captions carry on
+      if (performance.now() - vo.starting > 5000) fail(st.stop);
+      return;
+    }
+    if (vo.cur === st.stop && !audio.paused) { st.t = Math.min(d, audio.currentTime); return; }
+    if (st.t < d) say();
+  }
+  if (audio) {
+    audio.addEventListener('ended', function () { vo.done = true; });
+    audio.addEventListener('error', function () { if (vo.cur >= 0 && audio.getAttribute('src')) fail(vo.cur); });
+  }
+  /**
+   * Some browsers (Safari) play sound only from an element first played inside a press. On the first
+   * press of Play, the element is played and paused at once, muted, so the voice can start later on its own.
+   */
+  function prime() {
+    if (vo.primed || !hasVoice || !vo.sound) return;
+    vo.primed = true;
+    var n = st.stop >= 0 && voiceOf(st.stop) ? st.stop : -1;
+    for (var j = 0; n < 0 && j < voices.length; j++) if (voiceOf(j)) n = j;
+    if (n < 0) return;
+    load(n);
+    audio.muted = true;
+    var p;
+    try { p = audio.play(); } catch (e) { p = null; }
+    audio.pause();
+    audio.muted = false;
+    if (p && p.then) p.then(null, function () {});
+  }
+  function renderSound() {
+    if (!soundBtn) return;
+    var on = vo.sound && !vo.blocked;
+    soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    soundBtn.textContent = on ? 'Sound: on' : 'Sound: off';
+  }
+  /** The Sound control: off, the captions carry the tour on the voice's beats; on, the voice picks up there. */
+  function setSound(on) {
+    vo.sound = !!on;
+    if (vo.sound) { vo.blocked = false; if (noteEl && /would not play/.test(noteEl.textContent)) note(''); }
+    else hush();
+    renderSound();
+    st.last = 0;
+    kick();
+    return api;
+  }
 
   function render() {
     region.classList.toggle('on', st.on);
@@ -302,12 +483,14 @@ export const TOUR_PLAY_SCRIPT = `
   function halt() { if (st.raf) cancelAnimationFrame(st.raf); st.raf = 0; }
   function frame(now) {
     st.raf = 0;
-    if (!st.playing || !st.inView || document.hidden) return;
+    if (!st.playing || !st.inView || document.hidden) { hush(); return; }
     var d = tl(st.stop).duration;
+    // T-72: a stop with a voice playing runs on the voice's clock
+    if (speaking(st.stop)) follow(d);
     // one frame's step is at most 0.1 s (the kit's rule): a stalled or throttled page holds its
     // place instead of jumping beats, so below 10 frames a second play runs slower than real time.
     // A clip recorder never meets this: it seeks to each t.
-    if (st.last) st.t = Math.min(d, st.t + Math.min(0.1, (now - st.last) / 1000) * (api.rate > 0 ? api.rate : 1));
+    else if (st.last) st.t = Math.min(d, st.t + Math.min(0.1, (now - st.last) / 1000) * (api.rate > 0 ? api.rate : 1));
     st.last = now;
     // a stop ends when its words have been read and its move has come to rest
     if (st.t >= d && !tour().moving()) {
@@ -326,7 +509,8 @@ export const TOUR_PLAY_SCRIPT = `
   // Every move the tour makes, whoever asked for it (play, Back, Next, a chapter, End tour).
   document.addEventListener('tour:stop', function (e) {
     var n = e.detail ? e.detail.index : -1;
-    if (n < 0) { st.on = false; st.playing = false; st.stop = -1; st.t = 0; pendingT = null; halt(); render(); return; }
+    hush();   // the voice of the stop play is leaving stops here; the next stop's starts once its move rests
+    if (n < 0) { st.on = false; st.playing = false; st.stop = -1; st.t = 0; pendingT = null; halt(); note(''); render(); return; }
     st.stop = n;
     st.t = pendingT === null ? 0 : clampT(n, pendingT);
     pendingT = null;
@@ -346,7 +530,7 @@ export const TOUR_PLAY_SCRIPT = `
     kick();
     return api;
   }
-  function pause() { st.playing = false; halt(); render(); return api; }
+  function pause() { hush(); st.playing = false; halt(); render(); return api; }
   /**
    * A jump to stop n at t seconds into it, with no motion. Playing or paused stays as it was.
    * Returns a promise of play's state, resolved once the page has settled on that stop and beat:
@@ -358,6 +542,7 @@ export const TOUR_PLAY_SCRIPT = `
     st.on = true;
     if (n === tour().index() && n === st.stop) {
       tour().seek();
+      hush();   // the voice is cued again from t on the next frame
       st.t = clampT(n, t); st.last = 0; render(); kick();
       return Promise.resolve(api.state());
     }
@@ -365,7 +550,8 @@ export const TOUR_PLAY_SCRIPT = `
     return tour().go(n, { motion: false }).then(function () { render(); return api.state(); });
   }
 
-  btn.addEventListener('click', function () { st.playing ? pause() : play(); });
+  btn.addEventListener('click', function () { if (st.playing) pause(); else { prime(); play(); } });
+  if (soundBtn) soundBtn.addEventListener('click', function () { setSound(!(vo.sound && !vo.blocked)); });
 
   // A reader who starts to write (a note, a question) pauses play, so the stop under the note or
   // the question stays the one they are writing about. It resumes only when Play is pressed.
@@ -390,21 +576,29 @@ export const TOUR_PLAY_SCRIPT = `
   if (typeof IntersectionObserver === 'function') {
     new IntersectionObserver(function (es) {
       for (var k = 0; k < es.length; k++) st.inView = es[k].isIntersecting;
+      if (!st.inView) hush();
       kick();
     }).observe(region);
   }
 
   var api = window.__tourPlay = {
     play: play, pause: pause, seek: seek,
+    /** T-72: the sound on or off; with it off, the captions carry the tour. */
+    sound: setSound,
     /** The clock's speed: 1 is real time. For checks and clips only. */
     rate: 1,
     state: function () {
       var b = st.stop >= 0 ? tl(st.stop).beats : [];
       return { on: st.on, playing: st.playing, stop: st.stop, t: st.t, beat: b.length ? beatAt(b, st.t) : -1,
-        caption: cap.textContent, duration: st.stop >= 0 ? tl(st.stop).duration : 0, inView: st.inView, running: !!st.raf };
+        caption: cap.textContent, duration: st.stop >= 0 ? tl(st.stop).duration : 0, inView: st.inView, running: !!st.raf,
+        // T-72: the voice. voiced: this stop plays by its voice. audioT and sounding are the <audio> element's own.
+        sound: vo.sound && !vo.blocked, voiced: st.stop >= 0 && speaking(st.stop),
+        audioT: audio ? audio.currentTime : 0, sounding: !!audio && !audio.paused && !audio.ended,
+        note: noteEl ? noteEl.textContent : '' };
     },
     timeline: function () { return data; }
   };
+  renderSound();
   render();
 })();
 `;

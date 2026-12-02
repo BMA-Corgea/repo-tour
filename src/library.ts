@@ -16,6 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CACHE_DIR } from './digest.js';
 import { ensureSafeDir, writeFileSafely } from './safefile.js';
+import { writeVoiceBeside, type BesideFile } from './voice.js';
 
 export interface TourRecord {
   id: string;
@@ -87,6 +88,8 @@ export function saveTour(
   html: string,
   meta: Omit<TourRecord, 'id' | 'page' | 'generatedAt'>,
   generatedAt: string,
+  /** T-72: the stops' MP3s that went past the page's inline budget, in the folder the page names */
+  voiceBeside?: { folder: string; files: BesideFile[] },
 ): TourRecord {
   const id = meta.head ? meta.head.slice(0, 10) : 'working';
   const dir = path.join(toursDir(root), id);
@@ -96,6 +99,7 @@ export function saveTour(
 
   const page = path.join(dir, 'index.html');
   writeFileSafely(dir, 'index.html', html);
+  if (voiceBeside) writeVoiceBeside(dir, voiceBeside.folder, voiceBeside.files, path.join(root, CACHE_DIR));
 
   const record: TourRecord = { ...meta, id, page, generatedAt };
   writeFileSafely(dir, 'tour.json', JSON.stringify(record, null, 2));

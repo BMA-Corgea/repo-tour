@@ -27,6 +27,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { inert } from './inert.js';
+import { ensureSafeDir, writeFileSafely } from './safefile.js';
 
 export const VOICE = 'am_michael';
 export const SPEED = 1.0;
@@ -68,6 +69,8 @@ export interface VoiceResult {
   cannot: string | null;
   /** narrate is not on this machine at all */
   missing: boolean;
+  /** the voice cache folder could not be made: where, and why */
+  cacheError?: string;
 }
 
 // ------------------------------------------------------------------ what is said
@@ -197,6 +200,69 @@ export function savedTourServes(record: { voice?: { voiced: number; stops: numbe
   return !wantVoice || (record.voice?.voiced ?? 0) > 0;
 }
 
+// ------------------------------------------------------------------ the page's voice
+
+/**
+ * One stop's voice as the page is given it (src/repoview.ts, `window.__VOICE__` and the stop's beats on play's clock).
+ * `beats` are the caption beats the voice was made for: the page uses the voice only while they are its own.
+ */
+export interface PageVoice {
+  /** `data:audio/mpeg;base64,…` inside the page, or `<folder>/stop-NNN.mp3` beside it */
+  src: string;
+  /** the voice cache key, so a later step (T-73's clip) can find the stop's master */
+  key: string;
+  duration: number;
+  starts: number[];
+  beats: string[];
+}
+
+/** A stop's MP3 that goes beside the page, in `folder`, named `name`. */
+export interface BesideFile { stop: number; name: string; mp3: string }
+
+/** The folder a page's voice goes in when it is past the budget: the page's own name, `view.html` -> `view.voice`. */
+export function voiceFolderFor(page: string): string {
+  return path.basename(page).replace(/\.html?$/i, '') + '.voice';
+}
+
+/**
+ * Each stop's voice for the page: inside it as base64 while the budget lasts (fitBudget), the rest as files in
+ * `folder` beside the page. A cached MP3 that cannot be read leaves its stop with captions only.
+ */
+export function pageVoices(
+  r: VoiceResult, beatsPerStop: string[][], folder: string, budget: number = INLINE_BUDGET,
+): { voices: (PageVoice | null)[]; beside: BesideFile[] } {
+  const where = fitBudget(r.stops.map((v) => (v ? v.mp3Bytes : null)), budget);
+  const beside: BesideFile[] = [];
+  const voices = r.stops.map((v, i): PageVoice | null => {
+    if (!v || !where[i]) return null;
+    const base = { key: v.key, duration: v.duration, starts: v.starts, beats: beatsPerStop[i] ?? [] };
+    if (where[i] === 'beside') {
+      const name = `stop-${String(i + 1).padStart(3, '0')}.mp3`;
+      beside.push({ stop: i + 1, name, mp3: v.mp3 });
+      return { ...base, src: `${encodeURIComponent(folder)}/${name}` };
+    }
+    try {
+      return { ...base, src: 'data:audio/mpeg;base64,' + fs.readFileSync(v.mp3).toString('base64') };
+    } catch {
+      return null;
+    }
+  });
+  return { voices, beside };
+}
+
+/**
+ * Write the MP3s that went past the budget into `folder` beside a page in `pageDir`. When the page is inside a toured
+ * repository's `.repo-tour/` cache (`cacheRoot`), the folder goes through T-67's write guard: a link the repository
+ * committed at its name is never written through (CacheWriteRefused is thrown, and the caller says one line).
+ */
+export function writeVoiceBeside(pageDir: string, folder: string, files: BesideFile[], cacheRoot: string | null): void {
+  if (!files.length) return;
+  const dir = path.join(pageDir, folder);
+  if (cacheRoot) ensureSafeDir(cacheRoot, dir);
+  else fs.mkdirSync(dir, { recursive: true });
+  for (const f of files) writeFileSafely(dir, f.name, fs.readFileSync(f.mp3));
+}
+
 // ------------------------------------------------------------------ running the kit
 
 /** The kit's narrate: `REPO_TOUR_NARRATE`, else where the motion kit is installed for Claude on this machine. */
@@ -297,7 +363,13 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
     return r;
   }
   const kit = kitHashOf(narrate);
-  fs.mkdirSync(opts.cacheDir, { recursive: true });
+  try {
+    fs.mkdirSync(opts.cacheDir, { recursive: true });
+    fs.accessSync(opts.cacheDir, fs.constants.W_OK);
+  } catch (err) {
+    r.cacheError = `${opts.cacheDir} cannot be written (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`;
+    return r;
+  }
 
   // what the cache holds; the rest, one script per distinct key (two stops that say the same words share one)
   const todo = new Map<string, { script: VoiceScript; stops: number[] }>();
@@ -361,6 +433,7 @@ function stopList(ns: number[]): string {
 /** What the voice step did, in one line for the CLI. `beside` names stops whose voice went beside the page. */
 export function voiceLine(r: VoiceResult, beside?: { beside: number[]; folder: string }): string {
   if (r.missing) return "not made: the motion kit's narrate is not on this machine";
+  if (r.cacheError) return `not made: the voice cache ${inert(r.cacheError)}`;
   const voiced = r.stops.filter(Boolean).length;
   if (r.cannot && voiced === 0) return `not made: narrate could not run (${inert(r.cannot)})`;
   const parts: string[] = [];
