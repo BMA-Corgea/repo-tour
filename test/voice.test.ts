@@ -6,7 +6,8 @@
  *   - speakable(): the words Kokoro is given. The T-72 spike (evidence spike/b.log) showed raw code names fail the
  *     kit's word check every take ("builder.py" heard "BuilderPie", "src/repoview.ts" heard "SRC slash RepoView,
  *     TS"); the spoken forms passed (spike/a.log).
- *   - one narrate call per stop, cached by a hash of what is said, so an unchanged tour voices nothing new;
+ *   - one narrate call for all the stops not in the cache (the kit's batch, models loaded once), each stop cached by
+ *     a hash of what is said and the MP3 rate, so an unchanged tour voices nothing new;
  *   - a stop the word check rejects keeps no audio and is named; a machine without the lab gets no voice and one line;
  *   - repository text reaches narrate only as JSON in a file, never through a shell;
  *   - the inline budget: stops are inlined in tour order while they fit, the rest go beside the page.
@@ -18,8 +19,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  speakable, voiceScript, voiceKey, fitBudget, voiceStops, voiceLine, savedTourServes, base64Size,
-  type VoiceResult,
+  speakable, voiceScript, voiceKey, fitBudget, voiceStops, voiceLine, savedTourServes, base64Size, KBPS,
+  INLINE_BUDGET, type VoiceResult,
 } from '../src/voice.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -30,7 +31,10 @@ let scratch: string;
 beforeAll(() => { scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-tour-t72-')); });
 afterAll(() => { fs.rmSync(scratch, { recursive: true, force: true }); });
 const fresh = (name: string): string => fs.mkdtempSync(path.join(scratch, `${name}-`));
-const calls = (log: string): number => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0);
+interface Call { argv: string[]; kbps: number; scripts: string[] }
+const logged = (log: string): Call[] => (fs.existsSync(log)
+  ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Call) : []);
+const calls = (log: string): number => logged(log).length;
 
 describe('speakable: the words the voice is given', () => {
   it("the spike's failing beats become the forms that passed the word check", () => {
@@ -100,6 +104,9 @@ describe('the script, its key and the budget', () => {
     expect(voiceKey(a, 'kit1')).toBe(voiceKey(voiceScript(['One.', 'Two.'])!, 'kit1'));
     expect(voiceKey(a, 'kit1')).not.toBe(voiceKey(voiceScript(['One.', 'Two!'])!, 'kit1'));
     expect(voiceKey(a, 'kit1')).not.toBe(voiceKey(a, 'kit2'));
+    // the MP3 rate is part of the key: a take made at 96 kbps is not served for 48
+    expect(voiceKey(a, 'kit1')).toBe(voiceKey(a, 'kit1', KBPS));
+    expect(voiceKey(a, 'kit1', 48)).not.toBe(voiceKey(a, 'kit1', 96));
     expect(voiceKey(a, 'kit1')).toMatch(/^[0-9a-f]{64}$/);
   });
 
@@ -114,6 +121,21 @@ describe('the script, its key and the budget', () => {
     expect(fitBudget([3, 30, 3], 12)).toEqual(['inline', 'beside', 'beside']);
   });
 
+  it('at 48 kbps a 30-stop tour fits the inline budget whole; a longer one still spills beside the page', () => {
+    expect(KBPS).toBe(48);
+    expect(INLINE_BUDGET).toBe(12 * 1024 * 1024);
+    const mp3 = (seconds: number, kbps = KBPS): number => (seconds * kbps * 1000) / 8;   // CBR, as narrate writes it
+    // a 30-stop tour runs 10 to 11 minutes of speech (the plan's count); 30 s a stop (15 minutes) leaves room.
+    // At 96 kbps those 15 minutes are 14.4 MB inlined and would spill; at 48 they are 7.2 MB.
+    const thirty = Array<number>(30).fill(mp3(30));
+    expect(fitBudget(thirty).every((w) => w === 'inline')).toBe(true);
+    expect(fitBudget(Array<number>(30).fill(mp3(30, 96))).includes('beside')).toBe(true);   // why the rate moved
+    const ninety = Array<number>(90).fill(mp3(30));
+    const placed = fitBudget(ninety);
+    expect(placed[0]).toBe('inline');
+    expect(placed[89]).toBe('beside');
+  });
+
   it('a saved tour is reused only when it has the voice that was asked for', () => {
     expect(savedTourServes({ voice: undefined }, false)).toBe(true);
     expect(savedTourServes({ voice: undefined }, true)).toBe(false);
@@ -123,14 +145,18 @@ describe('the script, its key and the budget', () => {
   });
 });
 
-describe('voiceStops: one narrate call per stop, through the kit', () => {
+describe('voiceStops: one batch call for the stops not in the cache, through the kit', () => {
   const stops = [['builder.py starts it.'], ['Then picks_host.py runs.', 'It ends.'], ['A last stop.']];
 
-  it('voices every stop, then an unchanged tour voices nothing new', async () => {
+  it('voices every stop in one call at 48 kbps, then an unchanged tour voices nothing new', async () => {
     const cache = fresh('cache'), log = path.join(fresh('log'), 'calls');
     const env = { FAKE_NARRATE_LOG: log };
     const first = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env });
-    expect(calls(log)).toBe(3);
+    expect(calls(log)).toBe(1);
+    const [call] = logged(log);
+    expect(call!.argv[0]).toBe('--batch');
+    expect(call!.kbps).toBe(48);
+    expect(call!.scripts).toHaveLength(3);
     expect(first.made).toBe(3);
     expect(first.fromCache).toBe(0);
     expect(first.stops.every((s) => s !== null)).toBe(true);
@@ -140,34 +166,50 @@ describe('voiceStops: one narrate call per stop, through the kit', () => {
     expect(s1.duration).toBeGreaterThan(s1.starts[1]!);
     expect(fs.readFileSync(s1.mp3).length).toBe(fs.readFileSync(path.join(REPO_ROOT, 'test/fixtures/voice/tone.mp3')).length);
     expect(fs.existsSync(s1.wav)).toBe(true);
+    // the batch's own folder is gone; only the stops' key folders stay
+    expect(fs.readdirSync(cache).sort()).toEqual(first.stops.map((s) => s!.key).sort());
 
     const again = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env });
-    expect(calls(log)).toBe(3);               // no new call
+    expect(calls(log)).toBe(1);               // no new call
     expect(again.fromCache).toBe(3);
     expect(again.made).toBe(0);
     expect(again.stops.map((s) => s?.key)).toEqual(first.stops.map((s) => s?.key));
 
-    // one edited stop is voiced again; the others come from the cache
+    // one edited stop is voiced again, alone in its batch; the others come from the cache
     const edited = [stops[0]!, ['Then picks_host.py runs.', 'It ends here.'], stops[2]!];
     const third = await voiceStops(edited, { cacheDir: cache, narrate: FAKE, env });
-    expect(calls(log)).toBe(4);
+    expect(calls(log)).toBe(2);
+    expect(logged(log)[1]!.scripts).toHaveLength(1);
     expect([third.fromCache, third.made]).toEqual([2, 1]);
   });
 
-  it('a stop the word check rejects keeps no audio and is named; the others are voiced', async () => {
-    const cache = fresh('cache');
-    const r = await voiceStops([['Fine.'], ['This one is UNSAYABLE.'], ['Also fine.']], { cacheDir: cache, narrate: FAKE });
-    expect(r.stops[0]).not.toBeNull();
-    expect(r.stops[1]).toBeNull();
-    expect(r.stops[2]).not.toBeNull();
-    expect(r.rejected).toEqual([2]);
-    // nothing of the rejected stop is left in the cache to be mistaken for a voice later
-    const left = fs.readdirSync(cache).filter((d) => fs.existsSync(path.join(cache, d, 'timings.json')));
-    expect(left).toHaveLength(2);
-    expect(voiceLine(r)).toMatch(/stop 2 not voiced: the word check failed/);
+  it('a stop the word check rejects keeps no audio and is named; the stops before and after it keep their voice', async () => {
+    const cache = fresh('cache'), log = path.join(fresh('log'), 'calls');
+    const r = await voiceStops(
+      [['UNSAYABLE first.'], ['Fine.'], ['This one is unsayable.'], ['Also fine.']],
+      { cacheDir: cache, narrate: FAKE, env: { FAKE_NARRATE_LOG: log } },
+    );
+    expect(calls(log)).toBe(1);
+    expect(r.stops.map((s) => s !== null)).toEqual([false, true, false, true]);
+    expect(r.rejected).toEqual([1, 3]);
+    expect(r.made).toBe(2);
+    expect(r.cannot).toBeNull();
+    // nothing of a rejected stop is left in the cache to be mistaken for a voice later
+    expect(fs.readdirSync(cache).sort()).toEqual([r.stops[1]!.key, r.stops[3]!.key].sort());
+    expect(voiceLine(r)).toMatch(/stops 1, 3 not voiced: the word check failed/);
   });
 
-  it('a machine where narrate cannot run gets no voice and one line, and stops trying', async () => {
+  it('two stops that say the same words are one script in the batch, and both get the voice', async () => {
+    const log = path.join(fresh('log'), 'calls');
+    const r = await voiceStops([['Same words.'], ['Other words.'], ['Same words.']],
+      { cacheDir: fresh('cache'), narrate: FAKE, env: { FAKE_NARRATE_LOG: log } });
+    expect(logged(log)[0]!.scripts).toHaveLength(2);
+    expect(r.stops.every((s) => s !== null)).toBe(true);
+    expect(r.stops[0]!.key).toBe(r.stops[2]!.key);
+    expect(r.made).toBe(3);
+  });
+
+  it('a machine where narrate cannot run gets no voice and one line, after one call', async () => {
     const log = path.join(fresh('log'), 'calls');
     const r = await voiceStops(stops, { cacheDir: fresh('cache'), narrate: FAKE, env: { FAKE_NARRATE_CANNOT: '1', FAKE_NARRATE_LOG: log } });
     expect(calls(log)).toBe(1);
@@ -176,6 +218,17 @@ describe('voiceStops: one narrate call per stop, through the kit', () => {
     const line = voiceLine(r);
     expect(line.split('\n')).toHaveLength(1);
     expect(line).toMatch(/^not made/);
+  });
+
+  it('a batch that dies part way keeps the stops it finished; the rest are not voiced, and the line says why', async () => {
+    const cache = fresh('cache');
+    const r = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env: { FAKE_NARRATE_DIE_AFTER: '1' } });
+    expect(r.stops.map((s) => s !== null)).toEqual([true, false, false]);
+    expect(r.made).toBe(1);
+    expect(r.rejected).toEqual([]);
+    expect(r.cannot).toMatch(/ffmpeg failed/);
+    expect(fs.readdirSync(cache)).toEqual([r.stops[0]!.key]);
+    expect(voiceLine(r)).toMatch(/1 voiced; narrate stopped \(narrate: ffmpeg failed.*\), the rest not voiced$/);
   });
 
   it('no narrate on this machine at all: no voice and one line', async () => {
@@ -199,8 +252,17 @@ describe('voiceStops: one narrate call per stop, through the kit', () => {
     const log = path.join(fresh('log'), 'calls');
     const r = await voiceStops([['`{}`'], ['Words.']], { cacheDir: fresh('cache'), narrate: FAKE, env: { FAKE_NARRATE_LOG: log } });
     expect(calls(log)).toBe(1);
+    expect(logged(log)[0]!.scripts).toHaveLength(1);
     expect(r.stops[0]).toBeNull();
     expect(r.silent).toEqual([1]);
+  });
+
+  it('every stop from the cache: narrate is not called at all', async () => {
+    const cache = fresh('cache'), log = path.join(fresh('log'), 'calls');
+    await voiceStops(stops, { cacheDir: cache, narrate: FAKE });
+    const r = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env: { FAKE_NARRATE_LOG: log } });
+    expect(calls(log)).toBe(0);
+    expect(r.fromCache).toBe(3);
   });
 });
 
@@ -251,7 +313,7 @@ describe('repo-tour tour --voice', () => {
     expect(lines[0]).toMatch(/none \(add --voice to read each stop aloud\)/);
   }, 60_000);
 
-  it('with --voice: each stop voiced once, and a rebuild voices nothing new', async () => {
+  it('with --voice: every stop voiced in one narrate call, and a rebuild voices nothing new', async () => {
     const log = path.join(fresh('log'), 'calls');
     const cache = fresh('cache');
     const repo = smallRepo();
@@ -259,12 +321,13 @@ describe('repo-tour tour --voice', () => {
     const view = path.join(fresh('out'), 'view.html');
     const a = await cli(['tour', repo, '--voice', '--no-write', '--no-interpret', '--view', view], env);
     expect(a.code, a.out).toBe(0);
-    const made = calls(log);
+    expect(calls(log)).toBe(1);
+    const made = logged(log)[0]!.scripts.length;
     expect(made).toBeGreaterThan(0);
     expect(a.out).toMatch(new RegExp(`voice\\s+${made} stops: ${made} voiced`));
     const b = await cli(['tour', repo, '--voice', '--no-write', '--no-interpret', '--view', view], env);
     expect(b.code, b.out).toBe(0);
-    expect(calls(log)).toBe(made);
+    expect(calls(log)).toBe(1);
     expect(b.out).toMatch(new RegExp(`voice\\s+${made} stops: ${made} from the cache`));
   }, 90_000);
 
