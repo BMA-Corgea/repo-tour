@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import type { DigestResult } from './digest.js';
 import type { FileExtract, RankedFile } from './types.js';
 import type { TourStep } from './tour.js';
+import { embedJson } from './embed.js';
 
 export interface ViewOptions {
   /** how many ranked files to embed; the page states what it dropped */
@@ -94,11 +95,6 @@ function escapeHtml(s: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-/** `</script>` inside embedded JSON would close the tag early. */
-function embedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
 const STYLE = `

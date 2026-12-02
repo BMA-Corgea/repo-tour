@@ -31,6 +31,7 @@ import { HIGHLIGHTER } from './repoview.js';
 import { askPanelScript, askPanelHtml, ASK_CSS } from './askpanel.js';
 import { notesPanelScript, notesPanelHtml, notesKey, NOTES_CSS } from './notes.js';
 import { chatKey } from './chat.js';
+import { embedJson } from './embed.js';
 
 export interface PrViewOptions {
   refs: PrRefs;
@@ -67,10 +68,6 @@ export interface PrViewOptions {
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function embedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
 const KIND_LABEL: Record<string, string> = {
