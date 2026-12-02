@@ -344,16 +344,18 @@ const VOICE_KEY = /^[A-Za-z0-9_-]{1,128}$/;
  * a page with no voice. Read, like `__PLAY__`, from the script element the page writes, never from a mention of it.
  */
 export function readVoiceKeys(html: string): (string | null)[] | null {
-  const m = /<script>\s*window\.__VOICE__\s*=\s*([\s\S]*?);?\s*<\/script>/.exec(html);
-  if (!m) return null;
-  let v: unknown;
-  try { v = JSON.parse(m[1]!); } catch { return null; }
-  if (!Array.isArray(v)) return null;
-  const keys = v.map((s): string | null => {
-    const key = s && typeof s === 'object' ? (s as { key?: unknown }).key : null;
-    return typeof key === 'string' && VOICE_KEY.test(key) ? key : null;
-  });
-  return keys.some(Boolean) ? keys : null;
+  // every such element, the first that holds a key, as readPlay reads __PLAY__
+  for (const m of html.matchAll(/<script>\s*window\.__VOICE__\s*=\s*([\s\S]*?);?\s*<\/script>/g)) {
+    let v: unknown;
+    try { v = JSON.parse(m[1]!); } catch { continue; }
+    if (!Array.isArray(v)) continue;
+    const keys = v.map((s): string | null => {
+      const key = s && typeof s === 'object' ? (s as { key?: unknown }).key : null;
+      return typeof key === 'string' && VOICE_KEY.test(key) ? key : null;
+    });
+    if (keys.some(Boolean)) return keys;
+  }
+  return null;
 }
 
 /** repo-tour's own package folder (src/.. or dist/..). */
