@@ -970,6 +970,123 @@ describe('the clip’s sound from the tour’s voice', () => {
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/voice\s+none: stop 2’s voice is not in the voice cache \(.*vc-empty\), so the clip is captions only/);
   });
+
+  // ---- the early review of 2b (R1 to R10)
+
+  it('R1: a voiced tour whose range holds only stops the voice step passed by says so, not that the tour has no voice', () => {
+    const page = path.join(scratch, 'r1-rejected.html');
+    fs.writeFileSync(page, voicedPage([{ src: 's', key: KEY2 }, null, { src: 's', key: KEY3 }]));
+    const cache = voiceCacheWith(path.join(scratch, 'vc-r1'), { [KEY2]: tone(2), [KEY3]: tone(2.5) });
+    const r = cli(['clip', page, '--stops', '2', '--out', path.join(homeScratch, 'r1')], { REPO_TOUR_VOICE_CACHE: cache });
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/voice\s+none in this range: stop 2 has no voice, so the clip is captions only\n/);
+    expect(r.out).not.toMatch(/this tour has no voice/);
+  });
+
+  it('R2: a master the cache holds but damaged plays silent, named with the folder to delete; the clip is still made', () => {
+    const page = path.join(scratch, 'r2-damaged.html');
+    fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, { src: 's', key: KEY3 }]));
+    const half = tone(3, 44100, 24, 0x22);
+    const cache = voiceCacheWith(path.join(scratch, 'vc-r2'), {
+      [KEY2]: half.subarray(0, half.length / 2),                // cut short: lasts 1.5 s, the page says 3
+      [KEY3]: Buffer.from('ID3\x04 not a wav at all, an mp3'),   // not a WAV
+    });
+    const prep = prepareClip({ page, stops: '1-3', out: path.join(homeScratch, 'r2'), fps: 10, width: 960,
+      repoName: 'x', repoPath: null, voiceCache: cache });
+    expect(prep.joined, 'no stop is left with a voice').toBeNull();
+    expect(prep.voiceLost).toEqual([]);
+    expect(prep.voiceDamaged.map((d) => d.stop)).toEqual([2, 3]);
+    expect(prep.voiceDamaged[0]!.folder).toBe(path.join(cache, KEY2));
+    expect(prep.voiceDamaged[0]!.why).toMatch(/lasts 1\.50 s, but the page gives the stop 3\.00 s/);
+    expect(prep.voiceDamaged[1]!.folder).toBe(path.join(cache, KEY3));
+
+    // one stop damaged and one sound: the sound is made, the damaged stop silent for its whole length
+    fs.writeFileSync(path.join(cache, KEY2, 'narration.wav'), tone(3, 44100, 24, 0x22));
+    const out = path.join(homeScratch, 'r2-cli');
+    const r = cli(['clip', page, '--out', out], { REPO_TOUR_VOICE_CACHE: cache });
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/voice\s+1 of 3 stops voiced; silent: 1, 3; stop 3’s voice in the cache is damaged/);
+    expect(r.out).toContain(`delete ${path.join(cache, KEY3)}, then rebuild the tour with --voice`);
+    expect(r.out).not.toMatch(/--fresh/);
+    const w = readWav(fs.readFileSync(path.join(out, 'voice', 'narration.wav')));
+    expect(w.data.subarray(Math.round(5 * 44100) * 3).every((b) => b === 0), 'stop 3 is silent').toBe(true);
+  });
+
+  it('R3: refuses an --out whose voice (or any of the clip’s own names) is a link, and writes nothing through it', () => {
+    const page = path.join(scratch, 'r3.html');
+    fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, null]));
+    const cache = voiceCacheWith(path.join(scratch, 'vc-r3'), { [KEY2]: tone(3) });
+    const elsewhere = fs.mkdtempSync(path.join(scratch, 'r3-elsewhere-'));
+    const out = path.join(homeScratch, 'r3'); fs.mkdirSync(out);
+    fs.writeFileSync(path.join(out, 'clip.json'), '{}');
+    fs.symlinkSync(elsewhere, path.join(out, 'voice'));
+    expect(() => prepareClip({ page, stops: '1-3', out, fps: 10, width: 960, repoName: 'x', repoPath: null, voiceCache: cache }))
+      .toThrow(/^--out .*r3 holds voice as a link, where the clip writes its own; pick a new or empty folder$/);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+    expect(fs.existsSync(path.join(out, 'clip-page.html'))).toBe(false);
+  });
+
+  it('R5: with no cache named, a page’s voice is looked for in the voice cache the tour writes to', () => {
+    const page = path.join(scratch, 'r5.html');
+    fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, null]));
+    const prep = prepareClip({ page, stops: '1-3', out: path.join(homeScratch, 'r5'), fps: 10, width: 960, repoName: 'x', repoPath: null });
+    expect(prep.voiceCache).toBe(voiceCache());
+  });
+
+  it('R6: a cache path with control characters and a master that cannot be read prints as visible escapes', () => {
+    const cache = path.join(scratch, 'vc-r6-\x1b[31m-red');
+    voiceCacheWith(cache, { [KEY2]: tone(3) });
+    fs.chmodSync(path.join(cache, KEY2, 'narration.wav'), 0o000);
+    const page = path.join(scratch, 'r6.html');
+    fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, null]));
+    try {
+      const r = cli(['clip', page, '--out', path.join(homeScratch, 'r6')], { REPO_TOUR_VOICE_CACHE: cache });
+      expect(r.code, r.err).toBe(0);
+      expect(r.out + r.err).not.toContain('\x1b');
+      expect(r.out).toMatch(/stop 2’s voice in the cache is damaged/);
+    } finally {
+      fs.chmodSync(path.join(cache, KEY2, 'narration.wav'), 0o644);
+    }
+  });
+
+  it('R8: a captions-only clip into an earlier voiced clip’s folder leaves no old voice beside it', () => {
+    const page = path.join(scratch, 'r8.html');
+    fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, null]));
+    const cache = voiceCacheWith(path.join(scratch, 'vc-r8'), { [KEY2]: tone(3) });
+    const out = path.join(homeScratch, 'r8');
+    const a = prepareClip({ page, stops: '1-3', out, fps: 10, width: 960, repoName: 'x', repoPath: null, voiceCache: cache });
+    expect(a.joined).not.toBeNull();
+    fs.writeFileSync(path.join(out, 'clip.json'), '{}');
+    const b = prepareClip({ page, stops: '1', out, fps: 10, width: 960, repoName: 'x', repoPath: null, voiceCache: cache });
+    expect(b.joined).toBeNull();
+    expect(fs.existsSync(path.join(out, 'voice', 'narration.wav'))).toBe(false);
+    expect(fs.existsSync(path.join(out, 'voice', 'timings.json'))).toBe(false);
+  });
+
+  it('R9: a stop whose voice left the cache is silence the whole of its length, and keeps its captions', () => {
+    const page = path.join(scratch, 'r9.html');
+    fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, { src: 's', key: KEY3 }]));
+    const cache = voiceCacheWith(path.join(scratch, 'vc-r9'), { [KEY2]: tone(3, 44100, 24, 0x22) });
+    const prep = prepareClip({ page, stops: '2-3', out: path.join(homeScratch, 'r9'), fps: 10, width: 960,
+      repoName: 'x', repoPath: null, voiceCache: cache });
+    expect(prep.voiceLost).toEqual([3]);
+    const w = readWav(fs.readFileSync(prep.joined!.wav));
+    const at = (sec: number): number => Math.round(sec * 44100) * 3;
+    expect(w.data.length).toBe(at(5.5));
+    expect(w.data.subarray(at(3)).every((b) => b === 0), 'stop 3 is silent').toBe(true);
+    const t = JSON.parse(fs.readFileSync(prep.joined!.timings, 'utf8'));
+    expect(t.beats.filter((b: { stop: number }) => b.stop === 3).map((b: { start: number; text: string }) => [b.start, b.text]))
+      .toEqual([[3, 'Three.']]);
+  });
+
+  it('R10: names two lost stops in plain words', () => {
+    const page = path.join(scratch, 'r10.html');
+    fs.writeFileSync(page, voicedPage([{ src: 's', key: KEY2 }, { src: 's', key: KEY3 }, { src: 's', key: 'c'.repeat(64) }]));
+    const cache = voiceCacheWith(path.join(scratch, 'vc-r10'), { [KEY2]: tone(2) });
+    const r = cli(['clip', page, '--out', path.join(homeScratch, 'r10')], { REPO_TOUR_VOICE_CACHE: cache });
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/the voices of stops 2 and 3 are not in the voice cache \(/);
+  });
 });
 
 /**
