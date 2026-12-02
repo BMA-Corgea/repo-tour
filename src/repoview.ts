@@ -18,7 +18,8 @@ import type { CodeStep } from './codetour.js';
 import type { Architecture } from './architecture.js';
 import { baseCss, alternateCss, skinPicker, skinScript } from './skins.js';
 import { TOUR_MOTION_CSS, TOUR_MOTION_SCRIPT } from './tourmotion.js';
-import { TOUR_PLAY_CSS, TOUR_PLAY_HTML, TOUR_PLAY_SCRIPT, playTimeline } from './tourplay.js';
+import { TOUR_PLAY_CSS, TOUR_PLAY_HTML, TOUR_PLAY_SCRIPT, playTimeline, voicedTimeline } from './tourplay.js';
+import type { PageVoice } from './voice.js';
 import { narrate } from './narrate.js';
 import { repoSlug } from './pr.js';
 import { askPanelScript, askPanelHtml, ASK_CSS } from './askpanel.js';
@@ -46,6 +47,11 @@ export interface RepoViewOptions {
     repoPath: string;
     builtAt: string;
   };
+  /**
+   * T-72: each stop's voice, in tour order (null for a stop with none). A voiced stop plays its voice, and its
+   * beats on play's clock are the voice's. A voice made for other beats than the stop's is left out.
+   */
+  voice?: (PageVoice | null)[];
 }
 
 interface EmbeddedFile {
@@ -1133,6 +1139,9 @@ export function renderRepoView(result: DigestResult, opts: RepoViewOptions): str
     return { ...s, summary: n.summary, expandable: n.expandable };
   });
 
+  // T-71's caption beats, re-timed by each stop's voice where it has one (T-72)
+  const played = voicedTimeline(playTimeline(narratedSteps), opts.voice ?? []);
+
   const m = result.manifest;
   const root = m.root;
   const repoName = path.basename(root) || root;
@@ -1392,7 +1401,8 @@ ${unreadBar(unparsed)}
   stops: narratedSteps.map((s, i) => ({ index: i, title: s.title })),
 })};</script>
 <script>window.__STEPS__ = ${embedJson(narratedSteps)};</script>
-<script>window.__PLAY__ = ${embedJson(playTimeline(narratedSteps))};</script>
+<script>window.__PLAY__ = ${embedJson(played.timeline)};</script>
+<script>window.__VOICE__ = ${embedJson(played.voice)};</script>
 <script>window.__TOPFILE__ = ${embedJson(topFileOf)};</script>
 <script>${HIGHLIGHTER}</script>
 <script>${APP}</script>
