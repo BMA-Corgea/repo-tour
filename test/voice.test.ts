@@ -24,6 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   speakable, voiceScript, voiceKey, fitBudget, voiceStops, voiceLine, savedTourServes, base64Size, KBPS,
   INLINE_BUDGET, writeVoiceBeside, voiceFolderFor, acceptReword, sameSentence, parseRewords, rewordPrompt, voiceCacheDir,
+  knownNames, namesIn,
   REWORD_ROUNDS, REWORD_ASKS_PER_CALL, REWORD_CANDIDATES, type VoiceResult, type RewordAsk, type Reword,
 } from '../src/voice.js';
 import { voicedTimeline } from '../src/tourplay.js';
@@ -412,6 +413,81 @@ describe('saying a beat another way: the rule a rewording keeps', () => {
   });
 });
 
+describe('a reworded caption keeps every name in the original', () => {
+  // names autoSQL's tour knows that these captions use: folders, a file stem, a class, a function
+  const sql = new Set(['picks', 'parity', 'pyrunner', 'demo', 'records', 'Records', 'Ic', 'GimsIcon', 'server']);
+  // and repo-tour's: a file stem and the function in assets/tour.js
+  const self = new Set(['tour', 'Tour', 'server', 'cli', 'digest', 'repoview']);
+  const take = (orig: string, caption: string, names: ReadonlySet<string>, said = caption): boolean =>
+    acceptReword(orig, { caption, said }, names) !== null;
+
+  it("run 2's tries the kit's spacing check now hears right only by losing \"picks\": not taken", () => {
+    const core = 'The core library, picks, defines records and a builder/gate pipeline for evaluating selections,';
+    for (const c of [
+      'The core library, which picks out selections, also defines records and a builder gate pipeline for evaluating them,',
+      'The core library, which picks selections, also defines records and a builder gate pipeline for evaluating them,',
+      'This core library picks selections and defines records and a builder gate pipeline for evaluating them,',
+      // the same with builder/gate as written: "picks" alone is what refuses it
+      'The core library, which picks out selections, also defines records and a builder/gate pipeline for evaluating them,',
+    ]) expect(take(core, c, sql), c).toBe(false);
+    // stop 9 beat 1, heard right once "picks" was "selections"
+    expect(take('Validation suite that cross-checks the picks engine and demo pipeline for consistency,',
+      'Validation suite that cross-checks the selections engine and demo pipeline for consistency,', sql)).toBe(false);
+  });
+
+  it('a name dropped, replaced or made part of another name: not taken', () => {
+    expect(take('Python execution subpackage for the picks engine, handling row iteration, ordering,',
+      'Python execution subpackage for the picking engine, handling row iteration, ordering,', sql)).toBe(false);
+    expect(take('It is imported by demo, parity, pyrunner, server.', 'It is imported by demo, parity, the Python runner, server.', sql)).toBe(false);
+    expect(take('acting as the hub most other demo and parity code imports from.', 'acting as the hub most other demo and equivalence code imports from.', sql)).toBe(false);
+    expect(take("reusing Ic's own membership check so tests can verify sprite provenance.", 'reusing its own membership check so tests can verify sprite provenance.', sql)).toBe(false);
+    // run 1's 23.1: the Tour function became "a code tour"
+    expect(take('Constructor for a Tour instance: merges config over defaults, snapshots the steps array,',
+      'Constructor for a code tour instance: merges config over defaults, snapshots the steps array,', self)).toBe(false);
+    // a name written as code needs no list: `fastpath` and server.listRepos are names wherever they are
+    expect(take('It calls `fastpath` first.', 'It calls the fast path first.', new Set())).toBe(false);
+    expect(take('Polls server.listRepos() until done.', 'Polls the repository list until done.', new Set())).toBe(false);
+  });
+
+  it('the honest rewordings stay taken: a name kept and said as words, a word after it, an article before it, a plain word beside it', () => {
+    expect(take('Ic is the one component all pages use to draw icons: it picks GimsIcon for names in the vendored sprite,',
+      'Ic is the one component all pages use to draw icons: it picks GimsIcon for names in the vendored sprite,', sql,
+      'I C is the one component all pages use to draw icons: it picks gims icon for names in the vendored sprite,')).toBe(true);
+    expect(take('and exact-match comparisons; depends on picks and is used by both demo and parity.',
+      'It provides exact-match comparisons, depends on picks, and is used by both the demo module and the parity module.', sql)).toBe(true);
+    expect(take('It is imported by demo, parity; imports server.', 'It is imported by demo, parity; it depends on server.', sql)).toBe(true);
+    // autoSQL's frontend stop: the plain word beside the name "demo" is said another way, the name kept
+    expect(take('consuming data exposed by the demo backend, likely over HTTP rather than direct imports.',
+      'consuming data exposed by the demo back end, likely over HTTP rather than direct imports.', sql)).toBe(true);
+    expect(take('— lets the CLI degrade instead of crash.', '— allows the CLI to degrade instead of crash.', self)).toBe(true);
+    expect(take("replacing a metrics-dashboard UI; ranking signals like score/churn still pick the itinerary but aren't shown.",
+      "replacing a stats-dashboard UI; ranking signals like score/churn still pick the itinerary but aren't shown.", self)).toBe(true);
+    expect(take('It is imported by test. The files carrying most of its weight: server.ts, repoview.ts, cli.ts, digest.ts.',
+      'It is imported by test. The files carrying most of its weight: server.ts, repoview.ts, cli.ts, digest.ts.', self,
+      'It is imported by test. The files carrying most of its weight: server, repoview, command line interface, digest.')).toBe(true);
+  });
+
+  it('the names a tour knows: files, their stems and folders, and symbols that do not look like ordinary words', () => {
+    const k = knownNames(['picks/records.py', 'demo/frontend/icons.jsx', 'a/b.ts', 'src/db.py'], ['Records', 'score', 'read_rows', 'Ic', 'check2']);
+    for (const n of ['picks', 'records.py', 'records', 'demo', 'frontend', 'icons', 'icons.jsx', 'src', 'db.py', 'Records', 'read_rows', 'Ic', 'check2']) {
+      expect(k.has(n), n).toBe(true);
+    }
+    // a lower-case function is an ordinary word too often ("score", "check"); a one- or two-letter stem always
+    for (const n of ['score', 'a', 'b', 'db']) expect(k.has(n), n).toBe(false);
+  });
+
+  it('the prompt names each caption\'s names, says they stay, and its examples use no word from the tours it is measured on', () => {
+    expect(namesIn('The core library, picks, defines a builder/gate pipeline in `run()`.', new Set(['picks'])))
+      .toEqual(['picks', 'builder/gate', '`run()`']);
+    const p = rewordPrompt([{ caption: 'The picks engine.', names: ['picks'], tried: [] }]);
+    const data = p.slice(p.lastIndexOf('Captions:'));
+    expect(JSON.parse(data.slice(data.indexOf('[')))[0].names).toEqual(['picks']);
+    expect(p).toMatch(/stays in the caption exactly as written and where it is/);
+    const rules = p.slice(0, p.lastIndexOf('Captions:'));
+    for (const w of ['picks', 'parity', 'pyrunner', 'gims', 'ic', 'selections']) expect(rules, w).not.toMatch(new RegExp(`\\b${w}\\b`, 'i'));
+  });
+});
+
 describe('voiceStops: a beat the word check rejects, said another way', () => {
   const env = (log: string) => ({ FAKE_NARRATE_LOG: log });
   // the fake narrate rejects any beat with "unsayable" in it
@@ -600,6 +676,24 @@ describe('voiceStops: a beat the word check rejects, said another way', () => {
     const r = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env: env(log), reword });
     expect(r.rejected).toEqual([]);
     expect(calls(log)).toBe(2);                                             // the tour and the candidate, not the stop again
+  });
+
+  it('a rewording that drops a name the tour knows is never voiced, and one kept from before that drops it is not used', async () => {
+    const log = path.join(fresh('log'), 'calls'), cache = fresh('cache');
+    const stops = [['The unsayable engine runs it.']];
+    const names = new Set(['unsayable']);
+    const asked: RewordAsk[][] = [];
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => {
+      asked.push(asks);
+      return asks.map(() => [{ caption: 'The sayable engine runs it.', said: 'The sayable engine runs it.' }]);
+    };
+    const r = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env: env(log), reword, names });
+    expect(r.rejected).toEqual([1]);
+    expect(calls(log)).toBe(1);                                    // the candidate was never sent to narrate
+    expect(asked[0]![0]!.names).toEqual(['unsayable']);            // and the model was told the name
+    // a run that knows no names takes and keeps it; a later run that knows the name does not use what was kept
+    expect((await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env: env(log), reword })).rejected).toEqual([]);
+    expect((await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env: env(log), names })).rejected).toEqual([1]);
   });
 
   it('a link planted where the rewordings are kept is never written through', async () => {
