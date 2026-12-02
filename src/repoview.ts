@@ -18,6 +18,7 @@ import type { CodeStep } from './codetour.js';
 import type { Architecture } from './architecture.js';
 import { baseCss, alternateCss, skinPicker, skinScript } from './skins.js';
 import { TOUR_MOTION_CSS, TOUR_MOTION_SCRIPT } from './tourmotion.js';
+import { TOUR_PLAY_CSS, TOUR_PLAY_HTML, TOUR_PLAY_SCRIPT, playTimeline } from './tourplay.js';
 import { narrate } from './narrate.js';
 import { repoSlug } from './pr.js';
 import { askPanelScript, askPanelHtml, ASK_CSS } from './askpanel.js';
@@ -859,6 +860,9 @@ const TOUR_BOOTSTRAP = `
     });
   }
 
+  // T-71: a code stop names its lines only when it has a real range (a cached stop may carry none).
+  function hasRange(s) { return s.startLine > 0 && s.endLine >= s.startLine; }
+
   // Shows stop n. T-70: the move there is played from the frame before (motion.capture) to
   // the frame this function leaves, which is the stop's resting frame; it resolves at rest.
   function show(n, opts) {
@@ -888,7 +892,7 @@ const TOUR_BOOTSTRAP = `
     el.title.textContent = s.title;
     el.where.textContent = s.architecture
       ? (s.architecture.part ? 'a part of the system' : 'the system as a whole')
-      : s.file + '  ·  lines ' + s.startLine + '\u2013' + s.endLine;
+      : s.file + (hasRange(s) ? '  ·  lines ' + s.startLine + '\u2013' + s.endLine : '');
     // T-5 section 8: the DEFAULT level is the whole explanation compressed to a tweet or
     // two. s.text is untouched and is what the press reveals - criterion 12 requires the
     // expanded view to be byte-identical to what this page rendered before two-level
@@ -909,6 +913,8 @@ const TOUR_BOOTSTRAP = `
     // The Ask panel stamps each message with the stop it was asked at, and can filter to it,
     // so both are stale the instant the tour moves.
     if (window.__askStopChanged) window.__askStopChanged();
+    // T-71: play mode follows every move, whoever asked for it, from the moment it starts.
+    document.dispatchEvent(new CustomEvent('tour:stop', { detail: { index: n } }));
     return motion ? motion.run(before, n, !(opts && opts.motion === false)) : Promise.resolve({ index: n, seeked: false, superseded: false });
   }
 
@@ -1021,6 +1027,7 @@ const TOUR_BOOTSTRAP = `
     var hits = document.querySelectorAll('tr.hit');
     for (var k = 0; k < hits.length; k++) hits[k].classList.remove('hit');
     i = -1;
+    document.dispatchEvent(new CustomEvent('tour:stop', { detail: { index: -1 } }));
   }
 
   window.__tour = {
@@ -1222,6 +1229,7 @@ export function renderRepoView(result: DigestResult, opts: RepoViewOptions): str
 <style>${alternateCss()}</style>
 <style>${ASK_CSS}</style>
 <style>${TOUR_MOTION_CSS}</style>
+<style>${TOUR_PLAY_CSS}</style>
 <script>${skinScript()}</script>
 ${opts.servedBy ? `<script>${liveReloadScript()}</script>` : ''}
 ${opts.servedBy ? `<script>${freshnessScript(opts.servedBy.repoPath, opts.servedBy.builtAt)}</script>` : ''}
@@ -1285,6 +1293,7 @@ ${unreadBar(unparsed)}
       <div class="archnote">Rows run from the parts nothing imports, at the top, down to the ones everything leans on. Arrow labels count the imports crossing each boundary. Click any box to open its most-weighted file.</div>
     </div>
   </div>
+  ${TOUR_PLAY_HTML}
   </div>
 
   <div class="panel" id="side">
@@ -1383,11 +1392,13 @@ ${unreadBar(unparsed)}
   stops: narratedSteps.map((s, i) => ({ index: i, title: s.title })),
 })};</script>
 <script>window.__STEPS__ = ${embedJson(narratedSteps)};</script>
+<script>window.__PLAY__ = ${embedJson(playTimeline(narratedSteps))};</script>
 <script>window.__TOPFILE__ = ${embedJson(topFileOf)};</script>
 <script>${HIGHLIGHTER}</script>
 <script>${APP}</script>
 <script>${TOUR_MOTION_SCRIPT}</script>
 <script>${TOUR_BOOTSTRAP}</script>
+<script>${TOUR_PLAY_SCRIPT}</script>
 <script>${NOTES}</script>
 <script>${askPanelScript({
   notesKey: notesKey(repoName),
