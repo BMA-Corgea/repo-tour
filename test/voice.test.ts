@@ -24,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   speakable, voiceScript, voiceKey, fitBudget, voiceStops, voiceLine, savedTourServes, base64Size, KBPS,
   INLINE_BUDGET, writeVoiceBeside, voiceFolderFor, acceptReword, sameSentence, parseRewords, rewordPrompt, voiceCacheDir,
-  REWORD_ROUNDS, REWORD_ASKS_PER_CALL, type VoiceResult, type RewordAsk, type Reword,
+  REWORD_ROUNDS, REWORD_ASKS_PER_CALL, REWORD_CANDIDATES, type VoiceResult, type RewordAsk, type Reword,
 } from '../src/voice.js';
 import { voicedTimeline } from '../src/tourplay.js';
 import { CacheWriteRefused } from '../src/safefile.js';
@@ -314,7 +314,10 @@ describe('saying a beat another way: the rule a rewording keeps', () => {
       ['so the server re-reads on refresh', 'so the server rereads on refresh', true],
       ['only stages 1-3 are implemented', 'only stages 1 to 3 are implemented', true],
       ['Polls server.listRepos every 50ms', 'Polls server dot list repos every 50 milliseconds', true],
-      ['the pr command', 'the pull request command', true],
+      ['the `pr` command', 'the pull request command', true],
+      ['the PR command', 'the pull request command', true],
+      ['it waits 300 ms', 'it waits 300 milliseconds', true],
+      ['The offset is -4.', 'The offset is minus 4.', true],
       ['shelling out to git rev-parse HEAD', 'shelling out to G I T rev parse head', true],
       ['so the server reads again on refresh', 'so the server reads again on refresh', true],
       // a plain word said differently, the caption left as it was
@@ -323,10 +326,44 @@ describe('saying a beat another way: the rule a rewording keeps', () => {
       ['Rows run from here', 'Rose run from here', false],
       ['Lets tests verify wiring', 'Lets the tests verify wiring', false],
       ['A rewording', 'Buy now', false],
+      // an ordinary short word is never "said in full" as a longer one
+      ['The cache can be shared.', 'The cache cannot be shared.', false],
+      ['Then use the cache.', 'Then unsafe the cache.', false],
+      ['the pr command', 'the pull request command', false],
+      // a symbol said by its name only where the caption has that symbol
+      ['The offset is 4.', 'The offset is minus 4.', false],
+      ['Tests pass on main.', 'Tests pass on main at.', false],
+      ['It reads one file.', 'It reads one dot file.', false],
     ];
     for (const [caption, said, same] of cases) expect([caption, said, sameSentence(caption, said)]).toEqual([caption, said, same]);
     // and a rewording that breaks it is not taken
     expect(acceptReword('so the server re-reads on refresh', { caption: 'so the server re-reads on refresh', said: 'so the server reads again on refresh' })).toBeNull();
+  });
+
+  it('a reworded caption is the same sentence: the same numbers, nothing added beyond a word or two', () => {
+    // a fact changed, under a caption and voice that agree with each other
+    expect(acceptReword('It retries 3 times.', { caption: 'It retries 5 times.', said: 'It retries 5 times.' })).toBeNull();
+    expect(acceptReword('Stages 1-3 run here.', { caption: 'Stages 1 to 4 run here.', said: 'Stages 1 to 4 run here.' })).toBeNull();
+    // a claim added
+    const once = 'The parser reads every file once.';
+    const more = 'The parser reads every file once and then deletes them all.';
+    expect(acceptReword(once, { caption: more, said: more })).toBeNull();
+    // a word or two reworded is still taken
+    expect(acceptReword('Stages 1-3 run here.', { caption: 'Stages 1 to 3 run here.', said: 'Stages 1 to 3 run here.' }))
+      .toEqual({ caption: 'Stages 1 to 3 run here.', said: 'Stages 1 to 3 run here.' });
+    expect(acceptReword('The parser re-reads every file.', { caption: 'The parser reads every file again.', said: 'The parser reads every file again.' }))
+      .not.toBeNull();
+  });
+
+  it('bidi and C1 control characters never reach the caption', () => {
+    const got = acceptReword(cap, { caption: 'It is private to code\u202etour, so it can be changed in place.\u0085', said: cap });
+    expect(got!.caption).toBe('It is private to code tour, so it can be changed in place.');
+  });
+
+  it("the prompt's examples name none of this repository's own files (its run-together names, like codetour)", () => {
+    const p = rewordPrompt([{ caption: 'x', tried: [] }]).toLowerCase();
+    const stems = fs.readdirSync(path.join(REPO_ROOT, 'src')).map((f) => f.replace(/\.ts$/, '').toLowerCase()).filter((f) => f.length >= 7);
+    expect(stems.filter((s) => p.includes(s))).toEqual([]);
   });
 
   it('the prompt carries the rule, then the captions and what was heard, as JSON data after the instructions', () => {
@@ -360,6 +397,9 @@ describe('saying a beat another way: the rule a rewording keeps', () => {
     expect(got[1]).toEqual([]);
     expect(parseRewords('no json here', asks)).toEqual([[], []]);
     expect(parseRewords('[{"n": 1, "candidates": [', asks)).toEqual([[], []]);
+    // a bracket in the prose before the JSON
+    expect(parseRewords('[note] here they are: ' + JSON.stringify([{ n: 2, candidates: [{ caption: 'The files: cli, digest.', said: 'The files: C L I, digest.' }] }]), asks)[1])
+      .toEqual([{ caption: 'The files: cli, digest.', said: 'The files: C L I, digest.' }]);
   });
 });
 
@@ -476,6 +516,90 @@ describe('voiceStops: a beat the word check rejects, said another way', () => {
     expect(r.rejected).toEqual([5]);
     expect(r.stops.filter(Boolean)).toHaveLength(5);
     expect(voiceLine(r)).toMatch(/stop 5 not voiced: the word check failed, 5 beats said another way to pass the word check; the model could not reword the rejected beats \(timed out after 600s\)$/);
+  });
+
+  it('two stops that say the same words keep their own captions', async () => {
+    const stops = [['`src/a/foo.ts` loads it.'], ['lib/b/foo.ts loads it.']];
+    const r = await voiceStops(stops, { cacheDir: fresh('cache'), narrate: FAKE });
+    expect(r.stops[0]!.key).toBe(r.stops[1]!.key);
+    expect(r.stops.map((s) => s!.captions)).toEqual(stops);
+    expect(r.reworded).toBe(0);
+    expect(voiceLine(r)).not.toMatch(/another way/);
+  });
+
+  it('a rewording heard right in one stop is kept, though another stop with the same beat fails it', async () => {
+    // "crowded" passes alone and fails inside a stop of two beats; the two-beat stop comes first
+    const cache = fresh('cache');
+    const x = 'The unsayable crowded beat.';
+    const stops = [[x, 'Fine.'], [x]];
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => asks.map((a) => [{ caption: a.caption, said: said(a.caption) }]);
+    const r = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, reword });
+    expect(r.stops.map((s) => s !== null)).toEqual([false, true]);
+    // a rerun takes stop 2 from the cache, with no model
+    const again = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, reword: null });
+    expect(again.stops[1]?.key).toBe(r.stops[1]!.key);
+    expect(again.fromCache).toBe(1);
+  });
+
+  it('a voice cache reached through a link: the failed beats are still found and reworded', async () => {
+    const real = fresh('real'), link = path.join(fresh('link'), 'cache');
+    fs.symlinkSync(real, link);
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => asks.map((a) => [{ caption: a.caption, said: said(a.caption) }]);
+    const r = await voiceStops([['This one is unsayable.']], { cacheDir: link, narrate: FAKE, reword });
+    expect(r.rejected).toEqual([]);
+    expect(r.stops[0]!.said).toEqual(['This one is un sayable.']);
+  });
+
+  it('the failed beats are read from narrate-failed.json when stderr names none', async () => {
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => asks.map((a) => [{ caption: a.caption, said: said(a.caption) }]);
+    const r = await voiceStops([['Fine.', 'This one is unsayable.']], { cacheDir: fresh('cache'), narrate: FAKE, env: { FAKE_NARRATE_QUIET: '1' }, reword });
+    expect(r.rejected).toEqual([]);
+    expect(r.stops[0]!.said).toEqual(['Fine.', 'This one is un sayable.']);
+  });
+
+  it(`only the ${REWORD_CANDIDATES} candidates checked are recorded as heard wrong`, async () => {
+    const asked: RewordAsk[][] = [];
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => {
+      asked.push(asks);
+      // five rewordings, each still unsayable, each a word added to the caption with it
+      return asks.map(() => ['sure', 'yes', 'still', 'indeed', 'too'].map((w) => {
+        const t = `This one is unsayable, ${w}.`;
+        return { caption: t, said: t };
+      }));
+    };
+    await voiceStops([['This one is unsayable.']], { cacheDir: fresh('cache'), narrate: FAKE, reword });
+    expect(asked[1]![0]!.tried).toHaveLength(1 + REWORD_CANDIDATES);
+  });
+
+  it('narrate stopping while a reworded stop is voiced again: the stop is still named', async () => {
+    const log = path.join(fresh('log'), 'calls');
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => asks.map((a) => [{ caption: a.caption, said: said(a.caption) }]);
+    const r = await voiceStops([['Fine.'], ['This one is unsayable.']], {
+      cacheDir: fresh('cache'), narrate: FAKE, env: { ...env(log), FAKE_NARRATE_DIE_ON_CALL: '3' }, reword,
+    });
+    expect(calls(log)).toBe(3);
+    expect(r.cannot).toMatch(/ffmpeg failed/);
+    expect(r.rejected).toEqual([2]);
+  });
+
+  it('a stop voiced again that the cache already holds is not sent to narrate', async () => {
+    const cache = fresh('cache'), log = path.join(fresh('log'), 'calls');
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => asks.map((a) => [{ caption: a.caption, said: said(a.caption) }]);
+    const stops = [['This one is unsayable.']];
+    await voiceStops(stops, { cacheDir: cache, narrate: FAKE, reword });
+    fs.rmSync(path.join(cache, 'reword'), { recursive: true });             // the rewording lost, its voice kept
+    const r = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env: env(log), reword });
+    expect(r.rejected).toEqual([]);
+    expect(calls(log)).toBe(2);                                             // the tour and the candidate, not the stop again
+  });
+
+  it('a link planted where the rewordings are kept is never written through', async () => {
+    const cache = fresh('cache'), elsewhere = fresh('elsewhere');
+    fs.symlinkSync(elsewhere, path.join(cache, 'reword'));
+    const reword = async (asks: RewordAsk[]): Promise<Reword[][]> => asks.map((a) => [{ caption: a.caption, said: said(a.caption) }]);
+    const r = await voiceStops([['This one is unsayable.']], { cacheDir: cache, narrate: FAKE, reword });
+    expect(r.rejected).toEqual([]);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
   });
 
   it('the model failing: the stop is captions only, and the one line says why', async () => {

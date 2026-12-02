@@ -8,8 +8,13 @@
 // exit 1: a beat containing "unsayable" (any case) never matches: that script's out folder gets narrate-failed.json
 //         (every beat, with what was "heard": "unsayable" heard as "un say bull", as the kit writes it) and stderr
 //         names each failed beat (in a batch, with its script). A batch goes on with the scripts after it.
+//         "crowded" fails the same way, but only in a script of more than one beat (heard "crowd it"): a beat heard
+//         right alone and wrong inside its stop. With FAKE_NARRATE_QUIET set, stderr names nothing (the failed
+//         beats are only in narrate-failed.json, as when the kit's lines cannot be matched to a script).
 // exit 2: FAKE_NARRATE_CANNOT is set ("no voice lab"); a bad --kbps; two scripts into one out folder; or, with
-//         FAKE_NARRATE_DIE_AFTER=n, after n scripts of a batch are written (a run that dies part way).
+//         FAKE_NARRATE_DIE_AFTER=n, after n scripts of a batch are written (a run that dies part way); or, with
+//         FAKE_NARRATE_DIE_ON_CALL=n and FAKE_NARRATE_LOG, on the n-th call, before any script.
+// Paths are resolved through links, as the kit's Path.resolve() does, so stderr names a script by its real path.
 // Each call appends one JSON line {argv, scripts} to FAKE_NARRATE_LOG when that is set, so a test can count calls.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,16 +36,21 @@ let pairs;
 const batch = args[0] === '--batch';
 if (batch) {
   if (args.length !== 2) die(2, '--batch takes one list file and nothing else');
-  const list = path.resolve(args[1]);
+  const list = fs.realpathSync(path.resolve(args[1]));
   pairs = JSON.parse(fs.readFileSync(list, 'utf8')).map(([s, o]) => [path.resolve(path.dirname(list), s), path.resolve(path.dirname(list), o)]);
 } else {
   if (args.length !== 2) die(2, 'usage: narrate <script> <out>');
-  pairs = [[path.resolve(args[0]), path.resolve(args[1])]];
+  pairs = [[fs.realpathSync(path.resolve(args[0])), path.resolve(args[1])]];
 }
 if (process.env.FAKE_NARRATE_LOG) {
   fs.appendFileSync(process.env.FAKE_NARRATE_LOG, JSON.stringify({ argv: process.argv.slice(2), kbps, scripts: pairs.map((p) => p[0]) }) + '\n');
 }
 if (process.env.FAKE_NARRATE_CANNOT) die(2, 'no voice lab venv at /nowhere (set VOICE_LAB)');
+if (process.env.FAKE_NARRATE_DIE_ON_CALL && process.env.FAKE_NARRATE_LOG
+  && fs.readFileSync(process.env.FAKE_NARRATE_LOG, 'utf8').split('\n').filter(Boolean).length === Number(process.env.FAKE_NARRATE_DIE_ON_CALL)) {
+  die(2, 'ffmpeg failed (a stand-in for a run that dies on this call)');
+}
+const quiet = Boolean(process.env.FAKE_NARRATE_QUIET);
 const outs = pairs.map((p) => p[1]);
 if (new Set(outs).size !== outs.length) die(2, 'two scripts write into one out folder');
 const scripts = pairs.map(([s]) => JSON.parse(fs.readFileSync(s, 'utf8')));   // every script read first
@@ -52,12 +62,13 @@ pairs.forEach(([scriptPath, out], i) => {
   if (i >= dieAfter) die(2, 'ffmpeg failed (a stand-in for a run that dies part way)');
   const script = scripts[i];
   fs.mkdirSync(out, { recursive: true });
-  const bad = script.beats.map((b, j) => (/unsayable/i.test(b) ? j + 1 : 0)).filter(Boolean);
+  const fails = (b) => /unsayable/i.test(b) || (/crowded/i.test(b) && script.beats.length > 1);
+  const bad = script.beats.map((b, j) => (fails(b) ? j + 1 : 0)).filter(Boolean);
   if (bad.length) {
-    const heard = (b) => b.replace(/unsayable/gi, 'un say bull');
+    const heard = (b) => (fails(b) ? b.replace(/unsayable/gi, 'un say bull').replace(/crowded/gi, 'crowd it') : b);
     fs.writeFileSync(path.join(out, 'narrate-failed.json'),
       JSON.stringify(script.beats.map((b, j) => ({ n: j + 1, text: b, heard: heard(b), tries: bad.includes(j + 1) ? 5 : 1 }))));
-    for (const n of bad) {
+    for (const n of quiet ? [] : bad) {
       process.stderr.write(`narrate: FAIL ${batch ? scriptPath + ' ' : ''}beat ${n}: no take of 5 matched the script.\n` +
         `  wrote: ${script.beats[n - 1]}\n  heard: ${heard(script.beats[n - 1])}\n`);
     }
@@ -90,6 +101,6 @@ pairs.forEach(([scriptPath, out], i) => {
   process.stdout.write(`  wrote ${out}/narration.wav, narration.mp3, timings.json, narration.js\n`);
 });
 if (failed.length) {
-  if (batch) for (const [s, n] of failed) process.stderr.write(`narrate: FAIL ${s} beat ${n} (see ${path.basename(s)}'s out folder, narrate-failed.json)\n`);
+  if (batch && !quiet) for (const [s, n] of failed) process.stderr.write(`narrate: FAIL ${s} beat ${n} (see ${path.basename(s)}'s out folder, narrate-failed.json)\n`);
   process.exit(1);
 }
