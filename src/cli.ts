@@ -60,6 +60,7 @@ import { runPrFlow } from './prflow.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
+import { prepareClip, repoOfPage, spoken, ClipRefusal } from './clip.js';
 
 interface Args {
   command: string;
@@ -74,6 +75,13 @@ interface Args {
   port: number;
   /** rebuild even when a tour for this exact commit already exists */
   fresh: boolean;
+  /** `clip` only (T-73): the stops, 1-based and inclusive ("3-7"); null is the whole tour */
+  stops: string | null;
+  /** `clip` only: the folder the clip goes in; null is ~/Videos/repo-tour/<repo>-stops-<a>-<b>/ */
+  out: string | null;
+  /** `clip` only: frames a second, and the page's width in CSS px (recorded at 2x) */
+  fps: number;
+  width: number;
   /** which LLM writes the explanations; null uses the stored choice */
   provider: string | null;
   /**
@@ -104,7 +112,7 @@ interface Args {
 function parseArgs(argv: string[]): Args {
   const args: Args = {
     command: argv[0] ?? 'help', target: '.', top: 25, write: true, json: false,
-    view: null, maxRows: 750, interpret: true, model: DEFAULT_MODEL, fresh: false, port: 7788, state: null, provider: null,
+    view: null, maxRows: 750, interpret: true, model: DEFAULT_MODEL, fresh: false, stops: null, out: null, fps: 15, width: 960, port: 7788, state: null, provider: null,
     pr: null, base: null, head: null, noCold: false, planInterpret: false, cachedOnly: false,
   };
   const rest = argv.slice(1);
@@ -119,6 +127,10 @@ function parseArgs(argv: string[]): Args {
     else if (a === '--interpret') { args.planInterpret = true; }
     else if (a === '--cached-only') { args.cachedOnly = true; }
     else if (a === '--fresh') { args.fresh = true; }
+    else if (a === '--stops') { args.stops = rest[++i] ?? ''; }
+    else if (a === '--out') { args.out = rest[++i] ?? ''; }
+    else if (a === '--fps') { args.fps = Number(rest[++i] ?? NaN); }
+    else if (a === '--width') { args.width = Number(rest[++i] ?? NaN); }
     else if (a === '--port') { args.port = Number(rest[++i] ?? 7788); }
     else if (a === '--state') { args.state = rest[++i] ?? null; }
     else if (a === '--model') { args.model = rest[++i] ?? DEFAULT_MODEL; }
@@ -375,6 +387,44 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (args.command === 'clip') {
+    // T-73: a stretch of a tour as a clip. The tour is a page on disk, a folder holding one, or a saved tour by id.
+    const t = args.target;
+    let page: string | null = null;
+    if (t !== '.' && fs.existsSync(t)) {
+      const st = fs.statSync(t);
+      if (st.isFile()) page = path.resolve(t);
+      else if (st.isDirectory() && fs.existsSync(path.join(t, 'index.html'))) page = path.resolve(t, 'index.html');
+    }
+    const rec = page ? listTours().find((r) => path.resolve(r.page) === page) ?? null : (t !== '.' ? findTour(t) : newestFor(process.cwd()));
+    if (!page && rec) page = rec.page;
+    if (!page) {
+      console.error(`repo-tour clip: ${t !== '.' ? `no tour matching "${inert(t)}"` : 'no tour for this directory yet — run: repo-tour tour .'}`);
+      process.exit(1);
+    }
+    const repo = rec ? { name: rec.repoName, path: rec.repoPath } : repoOfPage(page);
+    let prep: ReturnType<typeof prepareClip>;
+    try {
+      prep = prepareClip({
+        page, stops: args.stops, out: args.out, fps: args.fps, width: args.width, repoName: repo.name, repoPath: repo.path,
+      });
+    } catch (err) {
+      if (!(err instanceof ClipRefusal)) throw err;
+      console.error(`repo-tour clip: ${err.message}`);
+      process.exit(2);
+    }
+    console.log(`\nrepo-tour clip — ${inert(prep.page)}`);
+    console.log(`  stops              ${prep.from} to ${prep.to} of ${prep.count}, ${spoken(prep.timeline.duration)}`);
+    console.log(`  out                ${inert(prep.out)}`);
+    console.log(`  clip page          ${inert(prep.clipPage)}`);
+    console.log(`  voice              ${prep.joined
+      ? `${prep.joined.voiced.length} of ${prep.timeline.stops.length} stops voiced${prep.joined.silent.length ? `; silent: ${prep.joined.silent.join(', ')}` : ''}`
+      : 'none: this tour has no voice, so the clip is captions only'}`);
+    // Step 2 runs the motion kit's clip.mjs over the clip page here.
+    console.log('  recording          not yet: the recorder comes with play mode (T-73, step 2)\n');
+    return;
+  }
+
   if (args.command !== 'digest' && args.command !== 'tour' && args.command !== 'inspect' && args.command !== 'plan') {
     console.log('usage: repo-tour digest <path> [--top N] [--view FILE] [--max-rows N] [--no-write] [--json]');
     console.log('       repo-tour tour <path> [--view FILE] [--no-write]        the repo page + a tour of the code');
@@ -384,6 +434,8 @@ async function main(): Promise<void> {
     console.log('       repo-tour providers                                     which LLMs can write explanations here');
     console.log('       repo-tour list                                          every tour you have made');
     console.log('       repo-tour open [id]                                     print the path of a saved tour');
+    console.log('       repo-tour clip <tour> [--stops A-B] [--out DIR]         a stretch of the tour as an MP4, with its voice');
+    console.log('              [--fps N] [--width PX]                           (default: every stop, 15 fps, 960 px wide)');
     console.log('       repo-tour library                                       rebuild and print the index of all tours');
     process.exit(args.command === 'help' ? 0 : 1);
   }

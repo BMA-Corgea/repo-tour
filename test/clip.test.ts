@@ -425,7 +425,7 @@ describe('repo-tour clip', () => {
     const r = cli(['clip', page, '--stops', '2-3', '--out', out, '--fps', '12', '--width', '800']);
     expect(r.code, r.err).toBe(0);
     const html = fs.readFileSync(path.join(out, 'clip-page.html'), 'utf8');
-    expect(html).toContain("'tour-clip'");
+    expect(html).toContain('window.MotionKit.players["tour-clip"] = player');
     expect(html).toContain('Two, later.');
     expect(fs.existsSync(path.join(out, 'voice'))).toBe(false);
     expect(r.out).toMatch(/stops\s+2 to 3 of 3, 5\.5 s/);
