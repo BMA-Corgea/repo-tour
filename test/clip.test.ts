@@ -1024,3 +1024,66 @@ describe.skipIf(process.env.REPO_TOUR_REAL_CLIP !== '1')('repo-tour clip through
     }
   }, 600_000);
 });
+
+// ------------------------------------------------------------------ against T-72's own page
+// The contract with T-72, held on a page its code writes: `repo-tour tour --voice` (T-72's fake narrate, a scratch
+// voice cache), then the clip's sound from that page. It runs where T-72's voice step is in the tree (on main once
+// T-72 lands; on a branch with T-72 merged in), and skips where it is not.
+const HAS_T72 = fs.existsSync(path.join(ROOT, 'src', 'voice.ts'));
+const FAKE_NARRATE = path.join(ROOT, 'test', 'fixtures', 'voice', 'fake-narrate');
+
+describe.skipIf(!HAS_T72)('the clip’s sound from a page T-72 writes (tour --voice)', () => {
+  it('finds every voiced stop’s master by the page’s key, lays each at its stop, and names one the cache lost', () => {
+    const repo = fs.mkdtempSync(path.join(scratch, 't72-repo-'));
+    for (const d of ['app', 'lib', 'core']) {
+      fs.mkdirSync(path.join(repo, d));
+      for (const f of ['a', 'b']) {
+        fs.writeFileSync(path.join(repo, d, `${f}.ts`),
+          `import { x } from '../core/a';\nexport function ${d}${f}(n: number): number {\n  return n + 1;\n}\n`);
+      }
+    }
+    const cache = fs.mkdtempSync(path.join(scratch, 't72-vc-'));
+    const view = path.join(fs.mkdtempSync(path.join(scratch, 't72-view-')), 'tour.html');
+    const built = cli(['tour', repo, '--voice', '--no-write', '--no-interpret', '--view', view],
+      { REPO_TOUR_NARRATE: FAKE_NARRATE, REPO_TOUR_VOICE_CACHE: cache });
+    expect(built.code, built.out + built.err).toBe(0);
+    const html = fs.readFileSync(view, 'utf8');
+    const play = readPlay(html)!;
+    const keys = readVoiceKeys(html);
+    expect(play.length, 'the tour has at least five stops').toBeGreaterThanOrEqual(5);
+    expect(keys, 'the page names a key for every stop').toHaveLength(play.length);
+    expect(keys!.every((k) => k && fs.existsSync(path.join(cache, k, 'narration.wav'))), 'each key is a master in the cache').toBe(true);
+
+    // the kit's master is as long as its timings.duration (narrate.py sets one from the other), and T-72 gives a
+    // voiced stop that duration. The fake's master is a 0.1 s stand-in, so each is replaced by a tone of its stop's
+    // length, a different byte per key. A key is the hash of what is said, so two stops that say the same share one
+    // master (and the same length): the page names it twice, the cache holds it once.
+    const uniq = [...new Set(keys as string[])];
+    const byteOf = (k: string): number => 0x20 + uniq.indexOf(k);
+    play.forEach((p, i) => fs.writeFileSync(path.join(cache, keys![i]!, 'narration.wav'), tone(p.duration, 44100, 24, byteOf(keys![i]!))));
+    // stops 2-5; stop 4's master is taken out of the cache, and with it every stop that says the same
+    const gone = keys![3]!;
+    fs.rmSync(path.join(cache, gone), { recursive: true, force: true });
+    const range = [2, 3, 4, 5];
+    const lost = range.filter((n) => keys![n - 1] === gone);
+    const prep = prepareClip({ page: view, stops: '2-5', out: path.join(homeScratch, 't72-page'), fps: 10, width: 960,
+      repoName: 'x', repoPath: null, voiceCache: cache });
+    expect(prep.joined, 'the clip has a sound').not.toBeNull();
+    expect(prep.joined!.voiced).toEqual(range.filter((n) => !lost.includes(n)));
+    expect(prep.joined!.silent).toEqual(lost);
+    expect(prep.voiceLost).toEqual(lost);
+    // each stop as long as the page plays it, end to end from 0
+    let t = 0;
+    prep.timeline.stops.forEach((s, i) => { expect(Math.abs(s.start - t), `stop ${s.stop}`).toBeLessThan(0.001); t += play[i + 1]!.duration; });
+    const w = readWav(fs.readFileSync(prep.joined!.wav));
+    expect(Math.abs(w.data.length / 3 / 44100 - t)).toBeLessThan(0.001);
+    // each stop's span holds its own voice, or silence for a lost one, from 0.05 s in to 0.05 s before its end:
+    // a voice laid 0.05 s or more off its stop would show a neighbour's byte, or silence, inside the span
+    const at = (sec: number): number => Math.round(sec * 44100) * 3;
+    for (const s of prep.timeline.stops) {
+      const want = lost.includes(s.stop) ? 0 : byteOf(keys![s.stop - 1]!);
+      const span = w.data.subarray(at(s.start + 0.05), at(s.start + play[s.stop - 1]!.duration - 0.05));
+      expect(span.every((b) => b === want), `stop ${s.stop}`).toBe(true);
+    }
+  }, 120_000);
+});
