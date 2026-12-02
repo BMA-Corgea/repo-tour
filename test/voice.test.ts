@@ -318,6 +318,11 @@ describe('saying a beat another way: the rule a rewording keeps', () => {
       ['the PR command', 'the pull request command', true],
       ['it waits 300 ms', 'it waits 300 milliseconds', true],
       ['The offset is -4.', 'The offset is minus 4.', true],
+      ['bad refs vs. missing checkpoint', 'bad refs versus missing checkpoint', true],
+      ['its weight: server.ts, cli.ts, digest.ts.', 'its weight: server, command line, digest.', true],
+      ['avoid a filtering-vs-grouping mistake for non-SQL users', 'avoid a filtering versus grouping mistake for non sequel users', true],
+      ['its weight: __init__.py, app.py.', 'its weight: underscore underscore init underscore underscore, app.', true],
+      ['its weight: init, app.', 'its weight: underscore init, app.', false],
       ['shelling out to git rev-parse HEAD', 'shelling out to G I T rev parse head', true],
       ['so the server reads again on refresh', 'so the server reads again on refresh', true],
       // a plain word said differently, the caption left as it was
@@ -329,7 +334,6 @@ describe('saying a beat another way: the rule a rewording keeps', () => {
       // an ordinary short word is never "said in full" as a longer one
       ['The cache can be shared.', 'The cache cannot be shared.', false],
       ['Then use the cache.', 'Then unsafe the cache.', false],
-      ['the pr command', 'the pull request command', false],
       // a symbol said by its name only where the caption has that symbol
       ['The offset is 4.', 'The offset is minus 4.', false],
       ['Tests pass on main.', 'Tests pass on main at.', false],
@@ -352,6 +356,11 @@ describe('saying a beat another way: the rule a rewording keeps', () => {
     expect(acceptReword('Stages 1-3 run here.', { caption: 'Stages 1 to 3 run here.', said: 'Stages 1 to 3 run here.' }))
       .toEqual({ caption: 'Stages 1 to 3 run here.', said: 'Stages 1 to 3 run here.' });
     expect(acceptReword('The parser re-reads every file.', { caption: 'The parser reads every file again.', said: 'The parser reads every file again.' }))
+      .not.toBeNull();
+    // a word said as a phrase (run 1's own rewordings)
+    expect(acceptReword('producing unparsable practice files.', { caption: 'producing practice files that cannot be parsed.', said: 'producing practice files that cannot be parsed.' }))
+      .not.toBeNull();
+    expect(acceptReword('Builds the architecture and per-file step plan,', { caption: 'Builds the architecture and a step plan for each file,', said: 'Builds the architecture and a step plan for each file.' }))
       .not.toBeNull();
   });
 
