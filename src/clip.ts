@@ -24,7 +24,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { inert } from './inert.js';
@@ -87,17 +87,44 @@ export function parseStops(spec: string | null, count: number): { from: number; 
 
 // ------------------------------------------------------------------ the out folder
 
-/** A path with every link in its existing part followed, so a link under $HOME cannot lead to /tmp. */
-function realish(p: string): string {
+/** Whether anything is at `p`, a link to nothing included (existsSync follows the link, and says no). */
+const lexists = (p: string): boolean => { try { fs.lstatSync(p); return true; } catch { return false; } };
+
+/**
+ * A path with every link in its existing part followed, so a link under $HOME cannot lead to /tmp: a link to a
+ * folder that is not there yet included, since writing through it would create that folder.
+ */
+function realish(p: string, depth = 0): string {
   let head = p;
   const tail: string[] = [];
-  while (!fs.existsSync(head)) {
+  while (!lexists(head)) {
     const up = path.dirname(head);
     if (up === head) return p;
     tail.unshift(path.basename(head));
     head = up;
   }
-  try { return path.join(fs.realpathSync(head), ...tail); } catch { return p; }
+  try { return path.join(fs.realpathSync(head), ...tail); } catch { /* a link to nothing, below */ }
+  if (depth < 40) {
+    try {
+      if (fs.lstatSync(head).isSymbolicLink()) {
+        return realish(path.join(path.resolve(path.dirname(head), fs.readlinkSync(head)), ...tail), depth + 1);
+      }
+    } catch { /* unreadable: as it is */ }
+  }
+  return p;
+}
+
+/** What is at the first part of `p` that exists: the folder itself, a file where the folder would be, or above it. */
+function fileInTheWay(p: string): 'is' | 'under' | null {
+  let at = p;
+  while (!lexists(at)) {
+    const up = path.dirname(at);
+    if (up === at) return null;
+    at = up;
+  }
+  let dir = false;
+  try { dir = fs.statSync(at).isDirectory(); } catch { dir = false; }
+  return dir ? null : at === p ? 'is' : 'under';
 }
 
 const inside = (dir: string, root: string): boolean => {
@@ -117,10 +144,13 @@ function folderName(repoName: string): string {
 export function outDir(o: {
   out: string | null; repoName: string; from: number; to: number; home?: string; repoPath?: string | null;
 }): string {
-  const home = realish(path.resolve(o.home ?? os.homedir()));
-  const asked = o.out
-    ? path.resolve(o.out)
-    : path.join(home, 'Videos', 'repo-tour', `${folderName(o.repoName)}-stops-${o.from}-${o.to}`);
+  if (o.out === '') throw new ClipRefusal('--out needs a folder');
+  const given = path.resolve(o.home ?? os.homedir());
+  const home = realish(given);
+  const out = o.out && (o.out === '~' || o.out.startsWith('~/')) ? path.join(given, o.out.slice(1)) : o.out;
+  const asked = out
+    ? path.resolve(out)
+    : path.join(given, 'Videos', 'repo-tour', `${folderName(o.repoName)}-stops-${o.from}-${o.to}`);
   const dir = realish(asked);
   const say = `--out ${inert(asked)}`;
   if (/^\/(?:var\/)?tmp(?:\/|$)/.test(dir)) {
@@ -135,7 +165,13 @@ export function outDir(o: {
   if (o.repoPath && inside(dir, realish(path.resolve(o.repoPath)))) {
     throw new ClipRefusal(`${say} is inside the toured repository; pick a folder outside it`);
   }
-  return asked;
+  const inTheWay = fileInTheWay(dir);
+  if (inTheWay) throw new ClipRefusal(`${say} ${inTheWay === 'is' ? 'is' : 'is under'} a file, not a folder; pick a folder`);
+  if (dir.includes('%')) {
+    throw new ClipRefusal(`${say} has a % in its path, which the recorder's ffmpeg reads as a frame number; pick a folder without one`);
+  }
+  // named under $HOME as it is spelled, which is how clip.mjs checks it when $HOME is reached through a link
+  return given === home ? asked : path.join(given, path.relative(home, dir));
 }
 
 // ------------------------------------------------------------------ WAV, in plain JS
@@ -288,14 +324,16 @@ export function joinVoice(stops: ClipStop[], out: string): Joined | null {
  * too (a tour of repo-tour itself does), but it reaches the page with `<` escaped, so it cannot open a script.
  */
 export function readPlay(html: string): PlayStop[] | null {
-  const m = /<script>\s*window\.__PLAY__\s*=\s*([\s\S]*?);?\s*<\/script>/.exec(html);
-  if (!m) return null;
-  let v: unknown;
-  try { v = JSON.parse(m[1]!); } catch { return null; }
-  if (!Array.isArray(v) || !v.length) return null;
-  const ok = v.every((s) => s && typeof s.duration === 'number' && s.duration > 0 && Array.isArray(s.beats)
-    && s.beats.every((b: { t?: unknown; text?: unknown }) => b && typeof b.t === 'number' && typeof b.text === 'string'));
-  return ok ? (v as PlayStop[]) : null;
+  // every such element, the first that holds a timeline: one that only mentions __PLAY__ is not the page's
+  for (const m of html.matchAll(/<script>\s*window\.__PLAY__\s*=\s*([\s\S]*?);?\s*<\/script>/g)) {
+    let v: unknown;
+    try { v = JSON.parse(m[1]!); } catch { continue; }
+    if (!Array.isArray(v) || !v.length) continue;
+    const ok = v.every((s) => s && typeof s.duration === 'number' && s.duration > 0 && Array.isArray(s.beats)
+      && s.beats.every((b: { t?: unknown; text?: unknown }) => b && typeof b.t === 'number' && typeof b.text === 'string'));
+    if (ok) return v as PlayStop[];
+  }
+  return null;
 }
 
 /** JSON that is safe inside a <script>: nothing in it can close the element. */
@@ -321,6 +359,14 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
     if (!tour || typeof tour.count !== 'function') throw new Error('clip: this page has no tour');
     if (tour.count() !== COUNT) throw new Error('clip: this page has ' + tour.count() + ' stops; the clip was made for ' + COUNT);
     if (!play || typeof play.seek !== 'function') throw new Error('clip: this page has no play mode (window.__tourPlay)');
+    // and each stop lasts as long on this page as the clip was made for (play mode's own timeline, read in the page)
+    var own = typeof play.timeline === 'function' ? play.timeline() : null;
+    if (own) T.stops.forEach(function (s) {
+      var d = own[s.stop - 1] && own[s.stop - 1].duration;
+      if (typeof d !== 'number' || Math.abs(d - s.duration) > 1e-3) {
+        throw new Error('clip: stop ' + s.stop + ' lasts ' + d + ' s on this page; the clip was made for ' + s.duration + ' s');
+      }
+    });
     var stage = document.getElementById('codepanel'), col = stage && stage.parentNode;
     if (!col || !col.parentNode) throw new Error('clip: this page has no stage (#codepanel)');
     var fig = document.createElement('figure');
@@ -411,7 +457,10 @@ export function prepareClip(o: {
   if (!(o.width >= WIDTH_RANGE[0] && o.width <= WIDTH_RANGE[1])) {
     throw new ClipRefusal(`--width ${o.width}: between ${WIDTH_RANGE[0]} and ${WIDTH_RANGE[1]} CSS px`);
   }
-  const html = fs.readFileSync(o.page, 'utf8');
+  let html: string;
+  try { html = fs.readFileSync(o.page, 'utf8'); } catch (e) {
+    throw new ClipRefusal(`${inert(o.page)} cannot be read (${inert(String((e as NodeJS.ErrnoException).code ?? (e as Error).message))})`);
+  }
   const play = readPlay(html);
   if (!play) {
     throw new ClipRefusal(`${inert(o.page)} has no play mode (it was built before play mode); `
@@ -419,18 +468,38 @@ export function prepareClip(o: {
   }
   const { from, to } = parseStops(o.stops, play.length);
   const out = outDir({ out: o.out, repoName: o.repoName, from, to, repoPath: o.repoPath });
+  if (inside(realish(path.resolve(o.page)), realish(out))) {
+    throw new ClipRefusal(`the page ${inert(o.page)} is inside --out ${inert(out)}; pick another folder`);
+  }
+  let held: string[] = [];
+  try { held = fs.readdirSync(out); } catch { held = []; }
+  const others = held.includes('clip.json') ? [] : held.filter((n) => !CLIP_OWN.has(n)).sort();
+  if (others.length) {
+    const named = others.slice(0, 3).map(inert).join(', ') + (others.length > 3 ? ', …' : '');
+    throw new ClipRefusal(`--out ${inert(out)} already holds other files (${named}); pick a new or empty folder`);
+  }
   const stops: ClipStop[] = play.slice(from - 1, to).map((p, k) => ({
     stop: from + k, duration: p.duration, beats: p.beats, master: o.voiceFor?.(from + k) ?? null,
   }));
-  const joined = joinVoice(stops, path.join(out, 'voice'));
-  const timeline = joined ? joined.timeline : clipTimeline(stops);
-  fs.mkdirSync(out, { recursive: true });
   const pagePath = path.join(out, 'clip-page.html');
-  fs.writeFileSync(pagePath, clipPage(html, clipShim(play.length, timeline, !!joined)));
+  let joined: Joined | null;
+  let timeline: ClipTimeline;
+  try {
+    joined = joinVoice(stops, path.join(out, 'voice'));
+    timeline = joined ? joined.timeline : clipTimeline(stops);
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(pagePath, clipPage(html, clipShim(play.length, timeline, !!joined)));
+  } catch (e) {
+    if (e instanceof ClipRefusal) throw e;
+    throw new ClipRefusal(`--out ${inert(out)} cannot be written (${inert(String((e as NodeJS.ErrnoException).code ?? (e as Error).message))})`);
+  }
   return { page: o.page, out, from, to, count: play.length, timeline, joined, clipPage: pagePath };
 }
 
 // ------------------------------------------------------------------ the recording
+
+/** What a clip folder holds: an earlier clip (it has a clip.json), or these alone, is recorded over. */
+const CLIP_OWN = new Set(['clip-page.html', 'clip.mp4', 'clip.json', 'clip-sheet.png', 'clip-frames', 'voice']);
 
 /** The kit's clip.mjs: REPO_TOUR_CLIP, else the installed motion kit's. Not there is one line, before anything is written. */
 export function findRecorder(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
@@ -462,6 +531,9 @@ export interface Recorded {
   frames: number | null; size: string | null; videoS: number | null; decode: string | null;
 }
 
+/** Signals that stop a recording: each is passed to the recorder's whole process group, then repo-tour dies by it. */
+const STOPPING: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
 export interface RecordRun {
   /** clip.mjs's exit: 0 the clip passed its check, 1 a check failed, 2 it could not run (null: it was stopped) */
   code: number | null;
@@ -469,31 +541,56 @@ export interface RecordRun {
   said: string[];
   seconds: number;
   recorded: Recorded | null;
+  /** the signal that stopped repo-tour while it recorded, passed on to the recorder; null when none came */
+  stopped: NodeJS.Signals | null;
 }
 
-/** Runs the kit's clip.mjs over the prepared page. It takes minutes: a frame per 1/fps of the range. */
-export function runClip(prep: PreparedClip, o: { fps: number; width: number; recorder: string }): RecordRun {
+/**
+ * Runs the kit's clip.mjs over the prepared page. It takes minutes: a frame per 1/fps of the range. The recorder
+ * runs in its own process group, and a SIGINT, SIGTERM or SIGHUP to repo-tour is passed to that whole group (the
+ * recorder, its ffmpeg; Playwright closes its Chromium on the signal), so none of them outlives repo-tour. Ctrl-C at
+ * the terminal reaches repo-tour alone for the same reason, and is passed on the same way.
+ */
+export function runClip(prep: PreparedClip, o: { fps: number; width: number; recorder: string }): Promise<RecordRun> {
   const t0 = Date.now();
   const pw = ownPlaywright();
-  const r = spawnSync(process.execPath, [o.recorder, ...recorderArgs(prep, o.fps, o.width)], {
-    encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, ...(pw ? { PW_DIR: pw } : {}) },
-  });
-  const said = `${r.stdout ?? ''}\n${r.stderr ?? ''}${r.error ? `\n${r.error.message}` : ''}`
-    .split('\n').map((l) => l.trimEnd()).filter(Boolean).map(inert);
-  let recorded: Recorded | null = null;
-  if (r.status === 0) {
-    const check = path.join(prep.out, 'clip.json');
-    let rep: Record<string, unknown> = {};
-    try { rep = JSON.parse(fs.readFileSync(check, 'utf8')); } catch { rep = {}; }
-    const at = (v: unknown, d: string): string => path.resolve(prep.out, typeof v === 'string' && v ? v : d);
-    const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-    recorded = {
-      clip: at(rep.clip, 'clip.mp4'), sheet: at(rep.sheet, 'clip-sheet.png'), check,
-      frames: num(rep.frames), size: typeof rep.size === 'string' ? rep.size : null, videoS: num(rep.video_s),
-      decode: typeof rep.decode === 'string' ? rep.decode : null,
+  return new Promise((resolve) => {
+    let stdout = '', stderr = '', error: Error | null = null, stopped: NodeJS.Signals | null = null, done = false;
+    const child = spawn(process.execPath, [o.recorder, ...recorderArgs(prep, o.fps, o.width)], {
+      detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(pw ? { PW_DIR: pw } : {}) },
+    });
+    const pass = (signal: NodeJS.Signals): void => {
+      stopped ??= signal;
+      try { if (child.pid) process.kill(-child.pid, signal); } catch { /* already gone */ }
     };
-  }
-  return { code: r.status, said, seconds: (Date.now() - t0) / 1000, recorded };
+    for (const sig of STOPPING) process.on(sig, pass);
+    child.stdout!.setEncoding('utf8').on('data', (d: string) => { stdout += d; });
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => { stderr += d; });
+    const finish = (code: number | null): void => {
+      if (done) return;
+      done = true;
+      for (const sig of STOPPING) process.off(sig, pass);
+      const said = `${stdout}\n${stderr}${error ? `\n${error.message}` : ''}`
+        .split('\n').map((l) => l.trimEnd()).filter(Boolean).map(inert);
+      resolve({ code, said, seconds: (Date.now() - t0) / 1000, recorded: code === 0 ? readRecorded(prep.out) : null, stopped });
+    };
+    child.on('error', (e) => { error = e; if (!child.pid) finish(null); });
+    child.on('close', (code) => finish(code));
+  });
+}
+
+/** clip.json, as the kit wrote it in the out folder. */
+function readRecorded(out: string): Recorded {
+  const check = path.join(out, 'clip.json');
+  let rep: Record<string, unknown> = {};
+  try { rep = JSON.parse(fs.readFileSync(check, 'utf8')); } catch { rep = {}; }
+  const at = (v: unknown, d: string): string => path.resolve(out, typeof v === 'string' && v ? v : d);
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return {
+    clip: at(rep.clip, 'clip.mp4'), sheet: at(rep.sheet, 'clip-sheet.png'), check,
+    frames: num(rep.frames), size: typeof rep.size === 'string' ? rep.size : null, videoS: num(rep.video_s),
+    decode: typeof rep.decode === 'string' ? rep.decode : null,
+  };
 }
 
 /** A length as a reader says it: "5.5 s", "4 min 12 s". */

@@ -389,18 +389,27 @@ async function main(): Promise<void> {
 
   if (args.command === 'clip') {
     // T-73: a stretch of a tour as a clip. The tour is a page on disk, a folder holding one, or a saved tour by id.
+    // Every way it cannot start is one line and exit 2, as the command's other refusals are.
     const t = args.target;
+    if (!t) {
+      console.error('repo-tour clip: name a tour: its page, a folder holding one, or its id');
+      process.exit(2);
+    }
     let page: string | null = null;
+    let dir: string | null = t === '.' ? process.cwd() : null;
     if (t !== '.' && fs.existsSync(t)) {
       const st = fs.statSync(t);
       if (st.isFile()) page = path.resolve(t);
       else if (st.isDirectory() && fs.existsSync(path.join(t, 'index.html'))) page = path.resolve(t, 'index.html');
+      else if (st.isDirectory()) dir = path.resolve(t);
     }
-    const rec = page ? listTours().find((r) => path.resolve(r.page) === page) ?? null : (t !== '.' ? findTour(t) : newestFor(process.cwd()));
+    const rec = page ? listTours().find((r) => path.resolve(r.page) === page) ?? null : (dir ? newestFor(dir) : findTour(t));
     if (!page && rec) page = rec.page;
     if (!page) {
-      console.error(`repo-tour clip: ${t !== '.' ? `no tour matching "${inert(t)}"` : 'no tour for this directory yet — run: repo-tour tour .'}`);
-      process.exit(1);
+      console.error(`repo-tour clip: ${dir
+        ? `no tour for ${t === '.' ? 'this directory' : inert(dir)} yet — run: repo-tour tour ${t === '.' ? '.' : inert(t)}`
+        : `no tour matching "${inert(t)}"`}`);
+      process.exit(2);
     }
     const repo = rec ? { name: rec.repoName, path: rec.repoPath } : repoOfPage(page);
     let prep: ReturnType<typeof prepareClip>;
@@ -424,7 +433,13 @@ async function main(): Promise<void> {
       : 'none: this tour has no voice, so the clip is captions only'}`);
     const frames = Math.ceil(prep.timeline.duration * args.fps - 1e-9) + 1;
     console.log(`  recording          ${frames} frames at ${args.fps} fps, through the motion kit's clip.mjs; this takes minutes`);
-    const run = runClip(prep, { fps: args.fps, width: args.width, recorder });
+    const run = await runClip(prep, { fps: args.fps, width: args.width, recorder });
+    if (run.stopped) {
+      // stopped by a signal: the recorder was stopped with it; die by that signal, as with no handler
+      console.error(`repo-tour clip: stopped by ${run.stopped}; the recording was stopped with it`);
+      process.kill(process.pid, run.stopped);
+      return;
+    }
     if (run.code === 0 && run.recorded) {
       const r = run.recorded;
       console.log(`  clip               ${inert(r.clip)}`);
