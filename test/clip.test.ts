@@ -19,7 +19,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, type Browser } from 'playwright-core';
 import {
@@ -128,6 +128,32 @@ describe('outDir: under $HOME, never /tmp, never hidden, never the toured reposi
     let err: unknown = null;
     try { outDir({ out: '/tmp/\x1b[31mred', repoName: 'x', from: 1, to: 1, home }); } catch (e) { err = e; }
     expect((err as Error).message).not.toContain('\x1b');
+  });
+  it('refuses a folder with a % in its path, which the recorder’s ffmpeg would read as a frame number', () => {
+    let err: unknown = null;
+    try { outDir({ out: '/home/someone/clips 100%/a', repoName: 'x', from: 1, to: 1, home }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(ClipRefusal);
+    expect((err as Error).message).toBe("--out /home/someone/clips 100%/a has a % in its path, which the recorder's ffmpeg "
+      + 'reads as a frame number; pick a folder without one');
+  });
+  it('refuses an empty --out, and reads a leading ~ as $HOME', () => {
+    expect(() => outDir({ out: '', repoName: 'x', from: 1, to: 1, home })).toThrow(/^--out needs a folder$/);
+    expect(outDir({ out: '~/clips/a', repoName: 'x', from: 1, to: 2, home })).toBe('/home/someone/clips/a');
+  });
+  it('follows links as they are on disk: a dangling link to /tmp, a file, and a $HOME that is itself a link', () => {
+    const base = fs.mkdtempSync(path.join(homeScratch, 'links-'));
+    const dangling = path.join(base, 'to-tmp');
+    fs.symlinkSync(path.join(os.tmpdir(), 'no-such-folder-zz'), dangling);
+    expect(() => outDir({ out: dangling, repoName: 'x', from: 1, to: 1, home: HOME })).toThrow(/is under \/tmp/);
+    const file = path.join(base, 'a-file'); fs.writeFileSync(file, 'x');
+    expect(() => outDir({ out: file, repoName: 'x', from: 1, to: 1, home: HOME }))
+      .toThrow(/^--out .*a-file is a file, not a folder; pick a folder$/);
+    expect(() => outDir({ out: path.join(file, 'sub'), repoName: 'x', from: 1, to: 1, home: HOME }))
+      .toThrow(/^--out .*a-file\/sub is under a file, not a folder; pick a folder$/);
+    // a $HOME reached through a link: the folder is named under $HOME as given, which is how clip.mjs checks it
+    const real = path.join(base, 'real-home'); fs.mkdirSync(real);
+    const linked = path.join(base, 'linked-home'); fs.symlinkSync(real, linked);
+    expect(outDir({ out: path.join(real, 'clips'), repoName: 'x', from: 1, to: 1, home: linked })).toBe(path.join(linked, 'clips'));
   });
 });
 
@@ -253,6 +279,12 @@ describe('readPlay: the page’s play timeline', () => {
       + `<script>window.__PLAY__ = ${JSON.stringify(play).replace(/</g, '\\u003c')};</script></html>`;
     expect(readPlay(page)).toEqual(play);
   });
+  it('reads the page’s own timeline when an earlier script element only mentions window.__PLAY__', () => {
+    const play = [{ duration: 2, beats: [{ t: 0, text: 'the real one' }] }];
+    const page = '<html><head><script>var a = "<script>window.__PLAY__ = [1]/b";</script></head><body>'
+      + `<script>window.__PLAY__ = ${JSON.stringify(play)};</script></body></html>`;
+    expect(readPlay(page)).toEqual(play);
+  });
 });
 
 // ------------------------------------------------------------------ the shim, headless
@@ -365,6 +397,20 @@ describe('clipShim: the tour as the kit’s player, in a headless Chromium', () 
     const b = await open(clipPage(noPlay, clipShim(4, tl, false)));
     expect(await b.page.evaluate(() => !!(window as any).MotionKit)).toBe(false);
     expect(b.errors.join(' ')).toMatch(/no play mode/);
+    await b.ctx.close();
+  });
+
+  it('does not mount over a page whose stops last otherwise than the clip was made for', async () => {
+    // play mode's own timeline(): stop 2 lasts 9 s on this page, where the clip was made for 3 s
+    const withTimeline = (d2: number): string => standInPage(4).replace('pause: function',
+      `timeline: function () { return [{ duration: 1 }, { duration: ${d2} }, { duration: 2 }, { duration: 1 }]; },\n  pause: function`);
+    const a = await open(clipPage(withTimeline(9), clipShim(4, tl, false)));
+    expect(await a.page.evaluate(() => !!(window as any).MotionKit)).toBe(false);
+    expect(a.errors.join(' ')).toMatch(/stop 2 lasts 9 s on this page; the clip was made for 3 s/);
+    await a.ctx.close();
+    const b = await open(clipPage(withTimeline(3), clipShim(4, tl, false)));
+    expect(await b.page.evaluate(() => !!(window as any).MotionKit?.players?.['tour-clip'])).toBe(true);
+    expect(b.errors).toEqual([]);
     await b.ctx.close();
   });
 
@@ -547,6 +593,12 @@ let pw = null;
 try { pw = createRequire(path.join(process.env.PW_DIR || '/nowhere', 'x.js')).resolve('playwright-core/package.json'); } catch {}
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, 'fake-call.json'), JSON.stringify({ argv, PW_DIR: process.env.PW_DIR || null, pw }));
+if (process.env.FAKE_CLIP_SLEEP) {
+  // a long recording: say its pid, then finish only if nobody stops it
+  fs.writeFileSync(path.join(out, 'recorder.pid'), String(process.pid));
+  await new Promise((r) => setTimeout(r, Number(process.env.FAKE_CLIP_SLEEP)));
+  fs.writeFileSync(path.join(out, 'finished-after-all.txt'), 'yes');
+}
 const code = Number(process.env.FAKE_CLIP_EXIT || 0);
 if (code === 0) {
   fs.writeFileSync(path.join(out, 'clip.mp4'), 'mp4');
@@ -618,11 +670,81 @@ describe('repo-tour clip', () => {
     expect(fs.existsSync(path.join(homeScratch, 'old'))).toBe(false);
   });
 
-  it('says in one line when there is no such tour', () => {
+  it('says in one line when there is no such tour, and exits 2: it cannot run', () => {
     const r = cli(['clip', 'no-such-tour-id-zz']);
-    expect(r.code).toBe(1);
+    expect(r.code).toBe(2);
     expect(r.err.trim()).toMatch(/^repo-tour clip: no tour matching "no-such-tour-id-zz"/);
   });
+
+  it('says in one line, exit 2, when it is named no tour, or a folder with no tour', () => {
+    const e = cli(['clip', '']);
+    expect(e.code).toBe(2);
+    expect(e.err.trim()).toBe('repo-tour clip: name a tour: its page, a folder holding one, or its id');
+    const dir = fs.mkdtempSync(path.join(scratch, 'no-tour-'));
+    const d = cli(['clip', dir]);
+    expect(d.code).toBe(2);
+    expect(d.err.trim()).toMatch(/^repo-tour clip: no tour for .*no-tour-.* yet — run: repo-tour tour /);
+  });
+
+  it('says in one line, exit 2, writing nothing, when --out is bare, a file, or the page cannot be read', () => {
+    const page = path.join(scratch, 'play.html'); fs.writeFileSync(page, playPage());
+    const bare = cli(['clip', page, '--out']);
+    expect(bare.code).toBe(2);
+    expect(bare.err.trim()).toBe('repo-tour clip: --out needs a folder');
+    const file = path.join(homeScratch, 'out-is-a-file'); fs.writeFileSync(file, 'x');
+    const f = cli(['clip', page, '--out', file]);
+    expect(f.code).toBe(2);
+    expect(f.err.trim()).toMatch(/^repo-tour clip: --out .*out-is-a-file is a file, not a folder; pick a folder$/);
+    const locked = path.join(scratch, 'locked.html'); fs.writeFileSync(locked, playPage()); fs.chmodSync(locked, 0o000);
+    const out = path.join(homeScratch, 'locked-out');
+    const l = cli(['clip', locked, '--out', out]);
+    fs.chmodSync(locked, 0o644);
+    expect(l.code).toBe(2);
+    expect(l.err.trim()).toMatch(/^repo-tour clip: .*locked\.html cannot be read \(EACCES\)$/);
+    expect(fs.existsSync(out)).toBe(false);
+  });
+
+  it('records into a folder that is new, empty or an earlier clip’s, and refuses one holding anything else', () => {
+    const page = path.join(scratch, 'play.html'); fs.writeFileSync(page, playPage());
+    const out = path.join(homeScratch, 'again');
+    expect(cli(['clip', page, '--out', out, '--stops', '1-1']).code).toBe(0);
+    expect(cli(['clip', page, '--out', out, '--stops', '1-1']).code, 'an earlier clip is recorded over').toBe(0);
+    const other = path.join(homeScratch, 'holds-other'); fs.mkdirSync(other); fs.writeFileSync(path.join(other, 'notes.txt'), 'mine');
+    const r = cli(['clip', page, '--out', other]);
+    expect(r.code).toBe(2);
+    expect(r.err.trim()).toMatch(/^repo-tour clip: --out .*holds-other already holds other files \(notes\.txt\); pick a new or empty folder$/);
+    expect(fs.readdirSync(other)).toEqual(['notes.txt']);
+    // the page itself inside the out folder (an earlier clip-page.html clipped again) would be written over
+    const inner = path.join(out, 'clip-page.html');
+    const i = cli(['clip', inner, '--out', out]);
+    expect(i.code).toBe(2);
+    expect(i.err.trim()).toMatch(/^repo-tour clip: the page .*clip-page\.html is inside --out .*again; pick another folder$/);
+  });
+
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    it(`stops the recorder with it when repo-tour alone gets ${sig}, and dies by that signal`, async () => {
+      const page = path.join(scratch, 'play.html'); fs.writeFileSync(page, playPage());
+      const out = path.join(homeScratch, `signal-${sig}`);
+      const tsx = pathToFileURL(path.join(ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+      const child = spawn(process.execPath, ['--import', tsx, path.join(ROOT, 'src/cli.ts'), 'clip', page, '--out', out], {
+        cwd: ROOT, stdio: 'ignore', env: { ...process.env, REPO_TOUR_CLIP: fakeClip, FAKE_CLIP_SLEEP: '6000' },
+      });
+      const exited = new Promise<{ code: number | null; signal: string | null }>((res) => child.on('exit', (code, signal) => res({ code, signal })));
+      const pidFile = path.join(out, 'recorder.pid');
+      for (let i = 0; i < 300 && !fs.existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
+      await new Promise((r) => setTimeout(r, 100));
+      const recorder = Number(fs.readFileSync(pidFile, 'utf8'));
+      child.kill(sig);   // repo-tour alone, not its process group: as a supervisor or `kill <pid>` sends it
+      const how = await exited;
+      const alive = (): boolean => { try { process.kill(recorder, 0); return true; } catch { return false; } };
+      for (let i = 0; i < 40 && alive(); i++) await new Promise((r) => setTimeout(r, 50));
+      const stillAlive = alive();
+      if (stillAlive) process.kill(recorder, 'SIGKILL');   // a pid this test's own run started
+      expect(stillAlive, 'the recorder outlived repo-tour').toBe(false);
+      expect(how.signal).toBe(sig);
+      expect(fs.existsSync(path.join(out, 'finished-after-all.txt'))).toBe(false);
+    }, 30_000);
+  }
 
   it('prepares the clip folder for a range with no voice: the clip page, and one line that it is captions only', () => {
     const page = path.join(scratch, 'play.html'); fs.writeFileSync(page, playPage());
