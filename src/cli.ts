@@ -68,7 +68,7 @@ import { inert, inertLines } from './inert.js';
 import { prepareClip, repoOfPage, spoken, findRecorder, runClip, ClipRefusal } from './clip.js';
 import { narrate as narrateStop } from './narrate.js';
 import {
-  voiceStops, voiceLine, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
+  voiceStops, voiceLine, knownNames, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
   type VoiceResult, type BesideFile, type PageVoice,
 } from './voice.js';
 import { playTimeline } from './tourplay.js';
@@ -710,6 +710,13 @@ async function main(): Promise<void> {
     // rewording kept from an earlier run is used
     const choice = resolveChoice({ provider: args.provider ?? undefined, model: args.model });
     const root = m.root;
+    // a reworded caption keeps every name the tour knows: the files it visits, the top-level folders, the symbols
+    // shaped like code (a file it never visits, or a plain lower-case function, would make ordinary words names)
+    const names = knownNames({
+      toured: tourSteps.map((s) => s.file),
+      all: result.inventory.files.map((f) => f.path),
+      symbols: result.extracts.flatMap((e) => e.symbols.map((y) => y.name)),
+    });
     voice = await voiceStops(beats, {
       cacheDir: voiceCacheDir(),
       narrate: defaultNarrate(),
@@ -720,8 +727,9 @@ async function main(): Promise<void> {
         if (tty) process.stderr.write(`\r  rewording ${n} beat${n === 1 ? '' : 's'} the word check rejected (round ${round})…   `);
       },
       reword: args.interpret
-        ? async (asks) => parseRewords((await runLlm(rewordPrompt(asks), choice, root, REWORD_TIMEOUT_MS)).text, asks)
+        ? async (asks) => parseRewords((await runLlm(rewordPrompt(asks), choice, root, REWORD_TIMEOUT_MS)).text, asks, names)
         : null,
+      names,
     });
     if (tty) process.stderr.write('\r\x1b[K');
   }

@@ -380,6 +380,8 @@ export interface Reword {
 /** One beat to reword: its caption, and each way it has been said with what Whisper wrote back. */
 export interface RewordAsk {
   caption: string;
+  /** the names in the caption, which a rewording keeps (namesIn) */
+  names?: string[];
   tried: { said: string; heard: string }[];
 }
 
@@ -538,11 +540,163 @@ export function sameSentence(caption: string, said: string): boolean {
 }
 
 /**
+ * The names a tour knows, as written (case kept):
+ * - every file the tour visits: its name, its stem and its folders' names;
+ * - every top-level folder of the repository;
+ * - every symbol's name that does not look like an ordinary word (it has a capital, a digit or a mark: `Tour`,
+ *   `GimsIcon`, `read_rows`).
+ * A file the tour never visits is left out, and so is a function `score` or `check`: the repository has hundreds of
+ * them, and each would make an ordinary word ("setup", "notes", "score") a name in every caption. A short lower-case
+ * file or folder name ("a", "db") is left out for the same reason.
+ */
+export function knownNames(from: { toured: Iterable<string>; all: Iterable<string>; symbols: Iterable<string> }): Set<string> {
+  const out = new Set<string>();
+  const add = (n: string): void => { if (n.length >= 3 || /[^a-z]/.test(n)) out.add(n); };
+  for (const f of from.toured) {
+    for (const seg of f.split('/')) {
+      if (!seg) continue;
+      add(seg);
+      const stem = seg.replace(/\.[^.]*$/, '');
+      if (stem && stem !== seg) add(stem);
+    }
+  }
+  for (const f of from.all) {
+    const top = f.split('/').filter(Boolean);
+    if (top.length > 1) add(top[0]!);
+  }
+  for (const y of from.symbols) if (/[^a-z]/.test(y)) add(y);
+  return out;
+}
+
+/** Words that may be put before a name without changing which thing it names. */
+const ARTICLES = new Set(['a', 'an', 'the']);
+/**
+ * Small words that may stand right before a name where the words before it were said another way ("imports
+ * server" as "depends on server"): they join a name to its sentence but cannot become part of it, the way "code"
+ * does in "a code Tour" or "selection" in "this selection picks".
+ */
+const JOINERS = new Set([...ARTICLES, 'this', 'that', 'these', 'those', 'its', 'their', 'each', 'every', 'both',
+  'on', 'of', 'to', 'in', 'by', 'for', 'with', 'from', 'at', 'into', 'onto', 'over', 'via', 'and', 'or', 'as']);
+
+/** A text's words (apostrophes taken out, as the kit's check does), each as written and lower-cased. */
+const WORD = /[A-Za-z0-9]+/g;
+const unApostrophe = (s: string): string => s.replace(/[’']/g, '');
+
+/** Marks as one form: curly and straight quotes alike, every hyphen and dash alike, no spaces. */
+function sameMarks(m: string): string {
+  return m.replace(/[“”„‟«»"]/g, '"').replace(/[‐‑‒–—―-]+/g, '-').replace(/\s+/g, '');
+}
+
+/** A text's words, each with the marks between it and the word before (and `end`, the marks after the last). */
+function marksAndWords(s: string): { words: { w: string; raw: string; before: string }[]; end: string } {
+  const t = unApostrophe(s);
+  const words: { w: string; raw: string; before: string }[] = [];
+  let last = 0;
+  for (const m of t.matchAll(WORD)) {
+    words.push({ w: m[0].toLowerCase(), raw: m[0], before: sameMarks(t.slice(last, m.index)) });
+    last = m.index! + m[0].length;
+  }
+  return { words, end: sameMarks(t.slice(last)) };
+}
+
+/**
+ * A caption's tokens (split at spaces) and which of their words belong to a name, in marksAndWords()' order:
+ * - a token written as code is a name, all of it: in backticks, with capitals run together, camel-cased, with
+ *   digits and letters together, or with marks inside it (`picks_host.py`, `server.listRepos`, `builder/gate`);
+ * - otherwise each part of it between hyphens or dashes is a name when the tour knows it: as written, with a
+ *   possessive, a trailing "()" or "/" taken off, or lower-cased when only its first letter is a capital
+ *   ("Picks" opening a sentence).
+ */
+function nameParts(text: string, known: ReadonlySet<string>): { flags: boolean[]; names: string[] } {
+  const flags: boolean[] = [];
+  const names: string[] = [];
+  const count = (x: string): number => (unApostrophe(x).match(WORD) ?? []).length;
+  const knows = (part: string): boolean => {
+    const bare = part.replace(/['’]s$/, '').replace(/\(\)$/, '').replace(/\/+$/, '');
+    return known.has(bare) || (/^[A-Z][a-z0-9]+$/.test(bare) && known.has(bare.toLowerCase()));
+  };
+  const name = (n: string): void => { if (!names.includes(n)) names.push(n); };
+  for (const tok of text.split(/\s+/).filter(Boolean)) {
+    const core = tok.replace(/^[(\[{"'“‘`]+/, '').replace(/[.,;:!?)\]}"'”’`]+$/, '');
+    const code = /`/.test(tok) || /[A-Z]{2}/.test(core) || /[a-z][A-Z]/.test(core) || (/\d/.test(core) && /[A-Za-z]/.test(core))
+      || /[A-Za-z0-9][._/\\:@#][A-Za-z0-9]/.test(core);
+    if (code) {
+      const n = count(tok);
+      for (let k = 0; k < n; k++) flags.push(true);
+      if (n) name(tok.replace(/^[(\[{"'“‘]+/, '').replace(/[.,;:!?)\]}"'”’]+$/, ''));
+      continue;
+    }
+    // the marks round the core carry no words; the core's parts between hyphens and dashes carry them all
+    for (const part of core.split(/[‐‑‒–—―-]+/)) {
+      const n = count(part);
+      const is = n > 0 && knows(part);
+      for (let k = 0; k < n; k++) flags.push(is);
+      if (is) name(part);
+    }
+  }
+  return { flags, names };
+}
+
+/** The names in a caption, as written, each once: what the prompt tells the model to keep. */
+export function namesIn(text: string, known: ReadonlySet<string> = new Set()): string[] {
+  return nameParts(text, known).names;
+}
+
+/**
+ * Every name in the original is still in a reworded caption, as the same name, where it was:
+ * - each of its words is kept, in the same case ("Tour" is not "tour");
+ * - no word is put before it, except an article, one word for each original word right before it that is gone (a
+ *   one-for-one swap: "imports picks" as "uses picks"), or any words when the one right before the name is a small
+ *   joining word ("imports server" as "depends on server", never "a Tour" as "each code Tour");
+ * - the marks right before and right after it stay, in any form of quote or dash (the commas round ", picks," say
+ *   it is a name and not a verb).
+ * A rewording may say a name differently (that is `said`); the caption may not drop it ("the picks engine" as "the
+ * selections engine"), make it part of another name ("a Tour instance" as "a code tour instance") or make it
+ * another word ("The core library, picks, defines…" as "The core library, which picks out selections…"). A word
+ * may follow a name ("the CLI to degrade"), and a plain word beside one may be reworded.
+ */
+export function namesKept(original: string, caption: string, known: ReadonlySet<string> = new Set()): boolean {
+  const { words: a } = marksAndWords(original), { words: b, end: bEnd } = marksAndWords(caption);
+  const { flags } = nameParts(original, known);
+  if (!flags.some(Boolean)) return true;
+  if (flags.length !== a.length) return false;                     // never: the two count words alike
+  // the longest common run of words, and which caption word each original word is
+  const L: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      // a name's word counts double, so where two alignments tie the one that keeps the name wins
+      L[i]![j] = a[i]!.w === b[j]!.w ? L[i + 1]![j + 1]! + (flags[i] ? 2 : 1) : Math.max(L[i + 1]![j]!, L[i]![j + 1]!);
+    }
+  }
+  const at: number[] = new Array<number>(a.length).fill(-1);
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (a[i]!.w === b[j]!.w && L[i]![j]! === L[i + 1]![j + 1]! + (flags[i] ? 2 : 1)) { at[i] = j; i++; j++; } else if (L[i + 1]![j]! >= L[i]![j + 1]!) i++; else j++;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (!flags[i]) continue;
+    const j = at[i]!;
+    if (j < 0) return false;                                         // the name dropped or changed
+    if (a[i]!.raw !== b[j]!.raw) return false;                       // the name in another case
+    // the kept word before it, in each text: what lies between may be swapped one for one, articles aside
+    let pi = i - 1;
+    while (pi >= 0 && at[pi]! < 0) pi--;
+    const pj = pi >= 0 ? at[pi]! : -1;
+    const put = b.slice(pj + 1, j).filter((x) => !ARTICLES.has(x.w)).length;
+    if (put > i - 1 - pi && !JOINERS.has(b[j - 1]?.w ?? '')) return false;
+    // its marks, before and after (the marks after the last word of a text are free: a word may follow a name)
+    if (a[i]!.before && b[j]!.before !== a[i]!.before) return false;
+    const after = a[i + 1]?.before;
+    if (after && (b[j + 1]?.before ?? bEnd) !== after) return false;
+  }
+  return true;
+}
+
+/**
  * A model's rewording, made safe and held to the rule, or null. The caption keeps most of the original's words
  * (a rewording changes a word or two, never the sentence); what is said is the caption's own sentence
  * (sameSentence); neither grows much; and what is said carries no marks the voice would read out.
  */
-export function acceptReword(original: string, c: unknown): Reword | null {
+export function acceptReword(original: string, c: unknown, known: ReadonlySet<string> = new Set()): Reword | null {
   if (!c || typeof c !== 'object') return null;
   const caption = clean((c as { caption?: unknown }).caption, original.length * 1.5 + 40);
   let said = clean((c as { said?: unknown }).said, Math.max(400, original.length * 2.5));
@@ -559,24 +713,23 @@ export function acceptReword(original: string, c: unknown): Reword | null {
   const aloud = looseWords(speakable(caption));
   if (kept(aloud, looseWords(said)) < 0.5 || looseWords(said).length > aloud.length * 2 + 6) return null;
   if (!sameSentence(caption, said)) return null;
+  if (!namesKept(original, caption, known)) return null;
   return { caption, said };
 }
 
 /** The prompt that asks for rewordings. Repository text goes in as JSON data, after the instructions. */
 export function rewordPrompt(asks: RewordAsk[]): string {
-  const data = asks.map((a, i) => ({ n: i + 1, caption: a.caption, tried: a.tried }));
+  const data = asks.map((a, i) => ({ n: i + 1, caption: a.caption, ...(a.names?.length ? { names: a.names } : {}), tried: a.tried }));
   return [
     'You are helping a text-to-speech voice read a code tour aloud. Each caption below is shown on screen while a',
     'voice (Kokoro, a US English male voice) reads it. A speech recogniser (Whisper small) then transcribes the audio,',
-    'and the reading is accepted only if the transcript has EXACTLY the same words as the text that was read: the',
-    'comparison lower-cases everything, drops punctuation, turns hyphens into spaces, and spells digits out ("12" and',
-    '"twelve" agree). Anything else must match word for word: "tests" is not "test", "way\'s" is not "ways",',
-    '"DataGrid" (one word) is not "data grid" (two words), "rose" is not "rows". The recogniser also joins or splits',
-    'words its own way ("re-reads" comes back "rereads", "roll up" may come back "rollup"), writes number ranges and',
-    'versions its own way ("1-3" comes back "1.3"), and hears short names as common words ("git" as "get", "cli" as',
-    '"Kly"), so a candidate that avoids the form altogether ("reads again", "1 to 3") is safer than one that hopes.',
-    'Letters spelled one by one come back joined ("G I T" comes back "GIT", which fails), so spelling a name out',
-    'rarely passes; when a name cannot be said safely, reword the caption around it (the caption changing too).',
+    'and the reading is accepted only if the transcript has EXACTLY the same letters as the text that was read: the',
+    'comparison lower-cases everything, spells digits out ("12" and "twelve" agree), drops punctuation, and takes out',
+    'every space, hyphen and apostrophe, so "GridView" and "grid view" agree, and "way\'s" and "ways". Anything else',
+    'must match letter for letter: "tests" is not "test", "rose" is not "rows", "pears" is not "pairs". The recogniser',
+    'writes number ranges and versions its own way ("1-3" comes back "1.3"), and hears short names as common words',
+    '("ack" as "act"), so a candidate that avoids the form altogether ("1 to 3") is safer than one',
+    'that hopes. A name may be said as its letters ("Kw" said "K W" comes back "KW", which agrees).',
     'A caption may have several problems: compare "said" with "heard" word by word and fix EVERY place they differ',
     'in each candidate, not one per candidate.',
     '',
@@ -593,6 +746,10 @@ export function rewordPrompt(asks: RewordAsk[]): string {
     '  An ordinary lower-case word is never said as a longer one. When a PLAIN English word is misheard, you may change that word, but then change the caption to',
     '  match: the new caption is the same sentence with that word or phrase reworded, the same meaning, the same',
     '  facts, nothing added or dropped. Never change the caption otherwise.',
+    '- Every name listed under "names" stays in the caption exactly as written and where it is, even when it is also',
+    '  an ordinary word (a module called "brine" stays "brine", never "salt", "brining" or "brine out"). Put',
+    '  no word right before a name except "a", "an" or "the", and keep the punctuation before and after it. Only how a name',
+    '  is SAID may change. If a name cannot be said so the recogniser writes it back, keep it anyway.',
     '- Keep every number, name and fact; a changed caption keeps every number exactly. Do not add commentary. Make the candidates differ in HOW they avoid the',
     '  mishearing, so that if one fails another may pass.',
     '',
@@ -606,7 +763,7 @@ export function rewordPrompt(asks: RewordAsk[]): string {
 }
 
 /** The model's reply as candidates per ask, each held to the rule; an ask with nothing usable gets []. */
-export function parseRewords(text: string, asks: RewordAsk[]): Reword[][] {
+export function parseRewords(text: string, asks: RewordAsk[], known: ReadonlySet<string> = new Set()): Reword[][] {
   const out: Reword[][] = asks.map(() => []);
   // the JSON array, out of any prose around it (prose may hold a bracket of its own: "[note] ...")
   const z = text.lastIndexOf(']');
@@ -622,7 +779,7 @@ export function parseRewords(text: string, asks: RewordAsk[]): Reword[][] {
     const ask = asks[n - 1]!;
     const seen = new Set([...out[n - 1]!.map((c) => c.said), ...ask.tried.map((t) => t.said)]);
     for (const c of cands) {
-      const ok = acceptReword(ask.caption, c);
+      const ok = acceptReword(ask.caption, c, known);
       if (ok && !seen.has(ok.said) && out[n - 1]!.length < REWORD_CANDIDATES) { seen.add(ok.said); out[n - 1]!.push(ok); }
     }
   }
@@ -635,11 +792,11 @@ function rewordFile(cacheDir: string, caption: string): string {
   return path.join(cacheDir, 'reword', `${h}.json`);
 }
 
-function savedReword(cacheDir: string, caption: string): Reword | null {
+function savedReword(cacheDir: string, caption: string, known: ReadonlySet<string>): Reword | null {
   try {
     const doc = JSON.parse(fs.readFileSync(rewordFile(cacheDir, caption), 'utf8')) as { original?: unknown };
     if (doc.original !== caption) return null;
-    return acceptReword(caption, doc);
+    return acceptReword(caption, doc, known);
   } catch {
     return null;
   }
@@ -670,6 +827,8 @@ export interface VoiceOptions {
   reword?: Reworder | null;
   /** told before each rewording round: how many beats */
   onRewording?: (beats: number, round: number) => void;
+  /** the names the tour knows (knownNames): a reworded caption keeps each one */
+  names?: ReadonlySet<string>;
 }
 
 /** How long one batch may take: 15 minutes a script on a busy machine, and never under an hour. */
@@ -806,11 +965,12 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
     return r;
   }
   const env = opts.env ?? {};
+  const known = opts.names ?? new Set<string>();
 
   // each beat's caption and spoken form: a rewording kept from before, else the caption and speakable()
   const chosen = new Map<string, Reword>();                         // caption beat -> rewording, this run
   const planOf = (beat: string): Reword => {
-    const c = chosen.get(beat) ?? savedReword(opts.cacheDir, beat);
+    const c = chosen.get(beat) ?? savedReword(opts.cacheDir, beat, known);
     return c ?? { caption: beat, said: speakable(beat) };
   };
   const jobOf = (beats: string[]): (Job & { key: string }) | null => {
@@ -892,7 +1052,8 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
         const orig = beatsPerStop[i]![n - 1];
         if (orig === undefined || askOf.has(orig) || chosen.has(orig)) continue;
         askOf.set(orig, asks.length);
-        asks.push({ caption: orig, tried: tried.get(orig) ?? [] });
+        const names = namesIn(orig, known);
+        asks.push({ caption: orig, ...(names.length ? { names } : {}), tried: tried.get(orig) ?? [] });
       }
     }
     if (!asks.length) break;
@@ -910,7 +1071,7 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
         // held to the rule here too, whoever wrote the reworder
         part.forEach((one, k) => {
           const list = Array.isArray(got) && Array.isArray(got[k]) ? got[k]! : [];
-          cands[from + k] = list.map((c) => acceptReword(one.caption, c)).filter((c): c is Reword => c !== null);
+          cands[from + k] = list.map((c) => acceptReword(one.caption, c, known)).filter((c): c is Reword => c !== null);
         });
       } catch (err) {
         failedCalls++;
