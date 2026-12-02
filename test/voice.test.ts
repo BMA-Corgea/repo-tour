@@ -467,13 +467,58 @@ describe('a reworded caption keeps every name in the original', () => {
       'It is imported by test. The files carrying most of its weight: server, repoview, command line interface, digest.')).toBe(true);
   });
 
-  it('the names a tour knows: files, their stems and folders, and symbols that do not look like ordinary words', () => {
-    const k = knownNames(['picks/records.py', 'demo/frontend/icons.jsx', 'a/b.ts', 'src/db.py'], ['Records', 'score', 'read_rows', 'Ic', 'check2']);
-    for (const n of ['picks', 'records.py', 'records', 'demo', 'frontend', 'icons', 'icons.jsx', 'src', 'db.py', 'Records', 'read_rows', 'Ic', 'check2']) {
+  it('the names a tour knows: the files it visits, their stems and folders, every top-level folder, and symbols that do not look like ordinary words', () => {
+    const k = knownNames({
+      toured: ['picks/records.py', 'demo/frontend/icons.jsx', 'a/b.ts', 'src/db.py'],
+      all: ['picks/records.py', 'demo/frontend/icons.jsx', 'a/b.ts', 'src/db.py', 'kb/notes/setup.md', 'vendor/x/y.js', 'README.md'],
+      symbols: ['Records', 'score', 'read_rows', 'Ic', 'check2'],
+    });
+    for (const n of ['picks', 'records.py', 'records', 'demo', 'frontend', 'icons', 'icons.jsx', 'src', 'db.py', 'Records', 'read_rows', 'Ic', 'check2', 'vendor']) {
       expect(k.has(n), n).toBe(true);
     }
     // a lower-case function is an ordinary word too often ("score", "check"); a one- or two-letter stem always
-    for (const n of ['score', 'a', 'b', 'db']) expect(k.has(n), n).toBe(false);
+    for (const n of ['score', 'a', 'b', 'db', 'kb']) expect(k.has(n), n).toBe(false);
+    // a file the tour never visits, and a folder below the top that holds none it visits, are not names:
+    // "setup" and "notes" stay ordinary words in a caption ("the setup" said "the configuration")
+    for (const n of ['setup', 'setup.md', 'notes', 'x', 'y', 'README']) expect(k.has(n), n).toBe(false);
+  });
+
+  it('a name kept but with other words put before it, a name turned into another word, or its marks changed: not taken', () => {
+    const core = 'The core library, picks, defines records and a builder/gate pipeline for evaluating selections,';
+    for (const c of [
+      // the word before the name reworded too, then more words put in front of it
+      'The core module picks selections and defines records and a builder/gate pipeline for evaluating them,',
+      // nothing put before it, but the name's commas gone and a verb's object after it
+      'The core library, picks selections and defines records and a builder/gate pipeline for evaluating them,',
+      'The core library picks, defines records and a builder/gate pipeline for evaluating selections,',
+    ]) expect(take(core, c, sql), c).toBe(false);
+    expect(take('Constructor for a Tour instance: merges config over defaults, snapshots the steps array,',
+      'Constructor for each code Tour instance: merges config over defaults, snapshots the steps array,', self)).toBe(false);
+    expect(take('Validation suite that cross-checks the picks engine and demo pipeline for consistency,',
+      'Validation suite that cross-checks this selection picks engine and demo pipeline for consistency,', sql)).toBe(false);
+    // a name in another case is another word: the function Tour is not "tour", the component Ic is not "ic"
+    expect(take('Constructor for a Tour instance: merges config over defaults, snapshots the steps array,',
+      'Constructor for a tour instance: merges config over defaults, snapshots the steps array,', new Set(['Tour']))).toBe(false);
+    expect(take("reusing Ic's own membership check so tests can verify sprite provenance.",
+      "reusing ic's own membership check so tests can verify sprite provenance.", sql)).toBe(false);
+  });
+
+  it('a name the tour knows, in the shapes a caption writes it: at a sentence start, with a trailing slash, joined by a hyphen or a dash', () => {
+    expect(take('Picks defines records and a pipeline.', 'Selection code defines records and a pipeline.', sql)).toBe(false);
+    expect(take('Everything lives in the picks/ folder.', 'Everything lives in the selections folder.', sql)).toBe(false);
+    expect(take('A picks-based engine.', 'A selection-based engine.', sql)).toBe(false);
+    expect(take('The core library—picks—defines records.', 'The core library—selections—defines records.', sql)).toBe(false);
+    expect(namesIn('Picks defines it; the picks/ folder; a picks-based engine.', sql)).toEqual(['Picks', 'picks/', 'picks']);
+  });
+
+  it('the same marks in another form are the same marks: straight or curly quotes, a dash or a hyphen', () => {
+    expect(take('It reads \u201cpicks\u201d first.', 'It reads "picks" first.', sql)).toBe(true);
+    expect(take('The core library \u2014 picks \u2014 defines records.', 'The core library - picks - defines records.', sql)).toBe(true);
+  });
+
+  it('an honest one-for-one word swap before a name, and an article where there was none, stay taken', () => {
+    expect(take('It is imported by demo, parity; imports picks.', 'It is imported by demo, parity; uses picks.', sql)).toBe(true);
+    expect(take('Constructor for a Tour instance: merges config over defaults,', 'Constructor for each Tour instance: merges config over defaults,', self)).toBe(true);
   });
 
   it('the prompt names each caption\'s names, says they stay, and its examples use no word from the tours it is measured on', () => {
@@ -484,7 +529,10 @@ describe('a reworded caption keeps every name in the original', () => {
     expect(JSON.parse(data.slice(data.indexOf('[')))[0].names).toEqual(['picks']);
     expect(p).toMatch(/stays in the caption exactly as written and where it is/);
     const rules = p.slice(0, p.lastIndexOf('Captions:'));
-    for (const w of ['picks', 'parity', 'pyrunner', 'gims', 'ic', 'selections']) expect(rules, w).not.toMatch(new RegExp(`\\b${w}\\b`, 'i'));
+    // autoSQL's words, and repo-tour's own file and component names
+    for (const w of ['picks', 'parity', 'pyrunner', 'gims', 'ic', 'selections', 'datagrid', 'cli', 'kly', 'git', 'digest', 'repoview'])
+      expect(rules, w).not.toMatch(new RegExp(`\\b${w}\\b`, 'i'));
+    expect(p).toMatch(/keep the punctuation before and after it/);
   });
 });
 
