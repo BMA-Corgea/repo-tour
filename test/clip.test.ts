@@ -15,7 +15,7 @@
  *     command hands the page to clip.mjs (a fake one here, through REPO_TOUR_CLIP) and says what it wrote.
  *   - Opt-in, REPO_TOUR_REAL_CLIP=1: two stops of a built page through the real clip.mjs, decoded.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,10 +24,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium, type Browser } from 'playwright-core';
 import {
   parseStops, outDir, readWav, writeWav, clipTimeline, joinVoice, clipShim, clipPage, readPlay, ClipRefusal,
-  recorderArgs, findRecorder, prepareClip, readVoiceKeys, voiceCache,
+  recorderArgs, findRecorder, prepareClip, readVoiceKeys,
   type ClipStop,
 } from '../src/clip.js';
 import { digest } from '../src/digest.js';
+import { voiceCacheDir } from '../src/voice.js';
+import * as clipModule from '../src/clip.js';
 import { renderRepoView } from '../src/repoview.js';
 import type { CodeStep } from '../src/codetour.js';
 
@@ -873,9 +875,23 @@ describe('readVoiceKeys: each stop’s voice cache key, from the page’s window
 });
 
 describe('the clip’s sound from the tour’s voice', () => {
-  it('finds the voice cache where the tour writes it: REPO_TOUR_VOICE_CACHE, else repo-tour’s own .cache/voice', () => {
-    expect(voiceCache({ REPO_TOUR_VOICE_CACHE: '/home/someone/vc' })).toBe('/home/someone/vc');
-    expect(voiceCache({})).toBe(path.join(ROOT, '.cache', 'voice'));
+  it('R4: finds the voice cache by the tour’s own rule (voice.ts), with no copy of it in the clip', () => {
+    // one definition: the clip module keeps no rule of its own, and only voice.ts reads the variable
+    expect('voiceCache' in clipModule).toBe(false);
+    const readers = fs.readdirSync(path.join(ROOT, 'src'), { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.ts'))
+      .filter((f) => fs.readFileSync(path.join(ROOT, 'src', f), 'utf8').includes('REPO_TOUR_VOICE_CACHE'));
+    expect(readers).toEqual(['voice.ts']);
+    // and the clip follows it as the tour does, the variable read when the clip is prepared
+    const page = path.join(scratch, 'r4.html');
+    fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, null]));
+    const at = path.join(homeScratch, 'r4-cache');
+    vi.stubEnv('REPO_TOUR_VOICE_CACHE', at);
+    try {
+      expect(voiceCacheDir()).toBe(at);
+      const prep = prepareClip({ page, stops: '1-3', out: path.join(homeScratch, 'r4'), fps: 10, width: 960, repoName: 'x', repoPath: null });
+      expect(prep.voiceCache).toBe(at);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('lays each voiced stop’s master at that stop’s start (within 0.1 s), silence for a stop with none', () => {
@@ -1030,7 +1046,7 @@ describe('the clip’s sound from the tour’s voice', () => {
     const page = path.join(scratch, 'r5.html');
     fs.writeFileSync(page, voicedPage([null, { src: 's', key: KEY2 }, null]));
     const prep = prepareClip({ page, stops: '1-3', out: path.join(homeScratch, 'r5'), fps: 10, width: 960, repoName: 'x', repoPath: null });
-    expect(prep.voiceCache).toBe(voiceCache());
+    expect(prep.voiceCache).toBe(voiceCacheDir());
   });
 
   it('R6: a cache path with control characters and a master that cannot be read prints as visible escapes', () => {
