@@ -19,7 +19,8 @@ here and found via the reference table below.
   the stop's words as captions under the code in short beats; Pause holds it, Back and Next work mid-play, and reduced
   motion starts nothing by itself. **T-72** (narration: Play speaks each stop) and **T-73** (a narrated clip export) are
   in build on the shared motion kit's narration step (app-template `21c9279`; T-73 is pinned to `87ac3bc`). The tour
-  page stays one offline file; reduced motion shows each stop's end state.
+  page stays one offline file; reduced motion shows each stop's end state. **T-77** (a safeguard on the served page,
+  `ca0a41f`) landed under a standing answer of the owner's (GA-26) and waits at uat for him.
 - **Foreman run 2026-11-11 (the owner busy, then away from 5:35 pm Denver; announcements A-20261111-1712-5c46 and
   A-20261111-1731-24c9):** **T-58 is complete** (`c08940d`, signed off for the owner by the foreman after its own check,
   GA-19): a PR tour now tells the truth about the diff itself. A file turned into a folder tours instead of failing, an
@@ -81,6 +82,7 @@ here and found via the reference table below.
 - **T-73** (feature) — a narrated clip export of a tour or a range of its stops — in build (GA-25)
 - **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — intake (filed 2026-12-01; not in GA-25)
 - **T-81** (bug) — `repo-tour tour --help` runs a whole model-written tour instead of printing help — intake (filed 2026-12-01)
+- **T-77** (bug) — a safeguard on the served page — landed `ca0a41f`; waiting at uat on the owner (GA-26)
 
 ## Waiting on
 
@@ -90,6 +92,8 @@ here and found via the reference table below.
 - **T-73**'s voice half waits on T-72 landing; its recorder half is in build now. **T-55** and **T-68** are parked for
   the owner.
 - **T-21** and **T-33** — the owner said "not now" (GA-14, GA-15). **T-19** — parked by the owner (GA-13).
+- **T-77** — waiting at uat on the owner since 2026-12-01: its acceptance is his (it was built under his standing
+  answer, GA-26); held for the run's RESUME.
 
 ## Recent past (~15 items / ~30 days)
 
