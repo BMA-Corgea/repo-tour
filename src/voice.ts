@@ -540,15 +540,19 @@ export function sameSentence(caption: string, said: string): boolean {
 }
 
 /**
- * The names a tour knows, as written (case kept): every file's name, its stem and its folders' names, and every
- * symbol's name that does not look like an ordinary word (it has a capital, a digit or a mark: `Tour`, `GimsIcon`,
- * `read_rows`; a function `score` or `check` is left out, or every "score" in a caption would be a name). A short
- * lower-case file or folder name ("a", "db") is left out for the same reason.
+ * The names a tour knows, as written (case kept):
+ * - every file the tour visits: its name, its stem and its folders' names;
+ * - every top-level folder of the repository;
+ * - every symbol's name that does not look like an ordinary word (it has a capital, a digit or a mark: `Tour`,
+ *   `GimsIcon`, `read_rows`).
+ * A file the tour never visits is left out, and so is a function `score` or `check`: the repository has hundreds of
+ * them, and each would make an ordinary word ("setup", "notes", "score") a name in every caption. A short lower-case
+ * file or folder name ("a", "db") is left out for the same reason.
  */
-export function knownNames(files: Iterable<string>, symbols: Iterable<string>): Set<string> {
+export function knownNames(from: { toured: Iterable<string>; all: Iterable<string>; symbols: Iterable<string> }): Set<string> {
   const out = new Set<string>();
   const add = (n: string): void => { if (n.length >= 3 || /[^a-z]/.test(n)) out.add(n); };
-  for (const f of files) {
+  for (const f of from.toured) {
     for (const seg of f.split('/')) {
       if (!seg) continue;
       add(seg);
@@ -556,71 +560,106 @@ export function knownNames(files: Iterable<string>, symbols: Iterable<string>): 
       if (stem && stem !== seg) add(stem);
     }
   }
-  for (const s of symbols) if (/[^a-z]/.test(s)) add(s);
+  for (const f of from.all) {
+    const top = f.split('/').filter(Boolean);
+    if (top.length > 1) add(top[0]!);
+  }
+  for (const y of from.symbols) if (/[^a-z]/.test(y)) add(y);
   return out;
 }
 
 /** Words that may be put before a name without changing which thing it names. */
 const ARTICLES = new Set(['a', 'an', 'the']);
+/**
+ * Small words that may stand right before a name where the words before it were said another way ("imports
+ * server" as "depends on server"): they join a name to its sentence but cannot become part of it, the way "code"
+ * does in "a code Tour" or "selection" in "this selection picks".
+ */
+const JOINERS = new Set([...ARTICLES, 'this', 'that', 'these', 'those', 'its', 'their', 'each', 'every', 'both',
+  'on', 'of', 'to', 'in', 'by', 'for', 'with', 'from', 'at', 'into', 'onto', 'over', 'via', 'and', 'or', 'as']);
 
-/** A text's words as looseWords() has them, each with the marks between it and the word before. */
-function marksAndWords(s: string): { w: string; before: string }[] {
-  const t = s.toLowerCase().replace(/[’']/g, '');
-  const out: { w: string; before: string }[] = [];
+/** A text's words (apostrophes taken out, as the kit's check does), each as written and lower-cased. */
+const WORD = /[A-Za-z0-9]+/g;
+const unApostrophe = (s: string): string => s.replace(/[’']/g, '');
+
+/** Marks as one form: curly and straight quotes alike, every hyphen and dash alike, no spaces. */
+function sameMarks(m: string): string {
+  return m.replace(/[“”„‟«»"]/g, '"').replace(/[‐‑‒–—―-]+/g, '-').replace(/\s+/g, '');
+}
+
+/** A text's words, each with the marks between it and the word before (and `end`, the marks after the last). */
+function marksAndWords(s: string): { words: { w: string; raw: string; before: string }[]; end: string } {
+  const t = unApostrophe(s);
+  const words: { w: string; raw: string; before: string }[] = [];
   let last = 0;
-  for (const m of t.matchAll(/[a-z0-9]+/g)) {
-    out.push({ w: m[0], before: t.slice(last, m.index).replace(/\s+/g, '') });
+  for (const m of t.matchAll(WORD)) {
+    words.push({ w: m[0].toLowerCase(), raw: m[0], before: sameMarks(t.slice(last, m.index)) });
     last = m.index! + m[0].length;
   }
-  return out;
+  return { words, end: sameMarks(t.slice(last)) };
 }
 
 /**
- * Which of a caption's words (as looseWords() has them) belong to a name: a word written as code (in backticks,
- * with capitals run together, with digits and letters together, camel-cased, or with marks inside it:
- * `picks_host.py`, `server.listRepos`, `builder/gate`) or one the tour knows as a file, folder or symbol.
+ * A caption's tokens (split at spaces) and which of their words belong to a name, in marksAndWords()' order:
+ * - a token written as code is a name, all of it: in backticks, with capitals run together, camel-cased, with
+ *   digits and letters together, or with marks inside it (`picks_host.py`, `server.listRepos`, `builder/gate`);
+ * - otherwise each part of it between hyphens or dashes is a name when the tour knows it: as written, with a
+ *   possessive, a trailing "()" or "/" taken off, or lower-cased when only its first letter is a capital
+ *   ("Picks" opening a sentence).
  */
-function nameFlags(text: string, known: ReadonlySet<string>): boolean[] {
+function nameParts(text: string, known: ReadonlySet<string>): { flags: boolean[]; names: string[] } {
   const flags: boolean[] = [];
+  const names: string[] = [];
+  const count = (x: string): number => (unApostrophe(x).match(WORD) ?? []).length;
+  const knows = (part: string): boolean => {
+    const bare = part.replace(/['’]s$/, '').replace(/\(\)$/, '').replace(/\/+$/, '');
+    return known.has(bare) || (/^[A-Z][a-z0-9]+$/.test(bare) && known.has(bare.toLowerCase()));
+  };
+  const name = (n: string): void => { if (!names.includes(n)) names.push(n); };
   for (const tok of text.split(/\s+/).filter(Boolean)) {
     const core = tok.replace(/^[(\[{"'“‘`]+/, '').replace(/[.,;:!?)\]}"'”’`]+$/, '');
-    const bare = core.replace(/['’]s$/, '').replace(/\(\)$/, '');
-    const name = /`/.test(tok) || /[A-Z]{2}/.test(core) || /[a-z][A-Z]/.test(core) || (/\d/.test(core) && /[A-Za-z]/.test(core))
-      || /[A-Za-z0-9][._/\\:@#][A-Za-z0-9]/.test(core) || known.has(bare);
-    for (let n = looseWords(tok).length; n > 0; n--) flags.push(name);
+    const code = /`/.test(tok) || /[A-Z]{2}/.test(core) || /[a-z][A-Z]/.test(core) || (/\d/.test(core) && /[A-Za-z]/.test(core))
+      || /[A-Za-z0-9][._/\\:@#][A-Za-z0-9]/.test(core);
+    if (code) {
+      const n = count(tok);
+      for (let k = 0; k < n; k++) flags.push(true);
+      if (n) name(tok.replace(/^[(\[{"'“‘]+/, '').replace(/[.,;:!?)\]}"'”’]+$/, ''));
+      continue;
+    }
+    // the marks round the core carry no words; the core's parts between hyphens and dashes carry them all
+    for (const part of core.split(/[‐‑‒–—―-]+/)) {
+      const n = count(part);
+      const is = n > 0 && knows(part);
+      for (let k = 0; k < n; k++) flags.push(is);
+      if (is) name(part);
+    }
   }
-  return flags;
+  return { flags, names };
 }
 
 /** The names in a caption, as written, each once: what the prompt tells the model to keep. */
 export function namesIn(text: string, known: ReadonlySet<string> = new Set()): string[] {
-  const out: string[] = [];
-  const flags = nameFlags(text, known);
-  let k = 0;
-  for (const tok of text.split(/\s+/).filter(Boolean)) {
-    const n = looseWords(tok).length;
-    if (n && flags[k]) {
-      const core = tok.replace(/^[(\[{"'“‘]+/, '').replace(/[.,;:!?)\]}"'”’]+$/, '');
-      if (!out.includes(core)) out.push(core);
-    }
-    k += n;
-  }
-  return out;
+  return nameParts(text, known).names;
 }
 
 /**
- * Every name in the original is still in a reworded caption, as the same name: each of its words is kept, with no
- * word put right before it, and with the marks it had after the word that is still right before it. A rewording may say a
- * name differently (that is `said`); the caption may not drop it ("the picks engine" as "the selections engine"),
- * make it part of another name ("a Tour instance" as "a code tour instance") or make it another word ("The core
- * library, picks, defines…" as "The core library, which picks out selections…" or "…library picks selections…").
- * A word may follow a name ("the CLI to degrade"), an article may be put before one ("the tour for this repo"), and
- * a plain word beside one may be reworded.
+ * Every name in the original is still in a reworded caption, as the same name, where it was:
+ * - each of its words is kept, in the same case ("Tour" is not "tour");
+ * - no word is put before it, except an article, one word for each original word right before it that is gone (a
+ *   one-for-one swap: "imports picks" as "uses picks"), or any words when the one right before the name is a small
+ *   joining word ("imports server" as "depends on server", never "a Tour" as "each code Tour");
+ * - the marks right before and right after it stay, in any form of quote or dash (the commas round ", picks," say
+ *   it is a name and not a verb).
+ * A rewording may say a name differently (that is `said`); the caption may not drop it ("the picks engine" as "the
+ * selections engine"), make it part of another name ("a Tour instance" as "a code tour instance") or make it
+ * another word ("The core library, picks, defines…" as "The core library, which picks out selections…"). A word
+ * may follow a name ("the CLI to degrade"), and a plain word beside one may be reworded.
  */
 export function namesKept(original: string, caption: string, known: ReadonlySet<string> = new Set()): boolean {
-  const a = marksAndWords(original), b = marksAndWords(caption);
-  const flags = nameFlags(original, known);
+  const { words: a } = marksAndWords(original), { words: b, end: bEnd } = marksAndWords(caption);
+  const { flags } = nameParts(original, known);
   if (!flags.some(Boolean)) return true;
+  if (flags.length !== a.length) return false;                     // never: the two count words alike
   // the longest common run of words, and which caption word each original word is
   const L: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--) {
@@ -637,14 +676,17 @@ export function namesKept(original: string, caption: string, known: ReadonlySet<
     if (!flags[i]) continue;
     const j = at[i]!;
     if (j < 0) return false;                                         // the name dropped or changed
-    // the kept word before it, in each text
+    if (a[i]!.raw !== b[j]!.raw) return false;                       // the name in another case
+    // the kept word before it, in each text: what lies between may be swapped one for one, articles aside
     let pi = i - 1;
     while (pi >= 0 && at[pi]! < 0) pi--;
     const pj = pi >= 0 ? at[pi]! : -1;
-    const put = b.slice(pj + 1, j).map((x) => x.w).filter((w) => !ARTICLES.has(w));
-    if (put.length && pi === i - 1) return false;                    // a word put right before the name
-    if (pi === i - 1 && pj === j - 1 && pi >= 0 && a[i]!.before !== b[j]!.before) return false;
-    if (put.length && i === 0) return false;                         // a word put before a name that opened it
+    const put = b.slice(pj + 1, j).filter((x) => !ARTICLES.has(x.w)).length;
+    if (put > i - 1 - pi && !JOINERS.has(b[j - 1]?.w ?? '')) return false;
+    // its marks, before and after (the marks after the last word of a text are free: a word may follow a name)
+    if (a[i]!.before && b[j]!.before !== a[i]!.before) return false;
+    const after = a[i + 1]?.before;
+    if (after && (b[j + 1]?.before ?? bEnd) !== after) return false;
   }
   return true;
 }
@@ -683,10 +725,10 @@ export function rewordPrompt(asks: RewordAsk[]): string {
     'voice (Kokoro, a US English male voice) reads it. A speech recogniser (Whisper small) then transcribes the audio,',
     'and the reading is accepted only if the transcript has EXACTLY the same letters as the text that was read: the',
     'comparison lower-cases everything, spells digits out ("12" and "twelve" agree), drops punctuation, and takes out',
-    'every space, hyphen and apostrophe, so "DataGrid" and "data grid" agree, and "way\'s" and "ways". Anything else',
+    'every space, hyphen and apostrophe, so "GridView" and "grid view" agree, and "way\'s" and "ways". Anything else',
     'must match letter for letter: "tests" is not "test", "rose" is not "rows", "pears" is not "pairs". The recogniser',
     'writes number ranges and versions its own way ("1-3" comes back "1.3"), and hears short names as common words',
-    '("git" as "get", "cli" as "Kly"), so a candidate that avoids the form altogether ("1 to 3") is safer than one',
+    '("ack" as "act"), so a candidate that avoids the form altogether ("1 to 3") is safer than one',
     'that hopes. A name may be said as its letters ("Kw" said "K W" comes back "KW", which agrees).',
     'A caption may have several problems: compare "said" with "heard" word by word and fix EVERY place they differ',
     'in each candidate, not one per candidate.',
@@ -706,7 +748,7 @@ export function rewordPrompt(asks: RewordAsk[]): string {
     '  facts, nothing added or dropped. Never change the caption otherwise.',
     '- Every name listed under "names" stays in the caption exactly as written and where it is, even when it is also',
     '  an ordinary word (a module called "brine" stays "brine", never "salt", "brining" or "brine out"). Put',
-    '  no word right before a name except "a", "an" or "the", and keep the punctuation before it. Only how a name',
+    '  no word right before a name except "a", "an" or "the", and keep the punctuation before and after it. Only how a name',
     '  is SAID may change. If a name cannot be said so the recogniser writes it back, keep it anyway.',
     '- Keep every number, name and fact; a changed caption keeps every number exactly. Do not add commentary. Make the candidates differ in HOW they avoid the',
     '  mishearing, so that if one fails another may pass.',
