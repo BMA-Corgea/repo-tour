@@ -15,9 +15,11 @@ here and found via the reference table below.
   Next and Back now move the tour. The code pane glides to the stop's lines and the highlight sweeps in, the page
   itself never scrolls, and reduced motion jumps straight there. **T-69 is accepted** (`33eba91`, GA-25): a stop's
   short summary keeps its opening words when its first sentence names a file (autoSQL's "demo" stop read "py compiles
-  it to SQL…"). **T-71** (play mode with captions) is in build. **T-72** (narration in a voice-lab voice) and **T-73**
-  (a narrated clip export) are built only after the shared motion kit's narration step lands. The tour page stays one
-  offline file; reduced motion shows each stop's end state.
+  it to SQL…"). **T-71 is accepted** (`6e1bb04`, GA-25): a Play button runs the tour by itself, stop by stop, with
+  the stop's words as captions under the code in short beats; Pause holds it, Back and Next work mid-play, and reduced
+  motion starts nothing by itself. **T-72** (narration: Play speaks each stop) and **T-73** (a narrated clip export) are
+  in build on the shared motion kit's narration step (app-template `21c9279`; T-73 is pinned to `87ac3bc`). The tour
+  page stays one offline file; reduced motion shows each stop's end state.
 - **Foreman run 2026-11-11 (the owner busy, then away from 5:35 pm Denver; announcements A-20261111-1712-5c46 and
   A-20261111-1731-24c9):** **T-58 is complete** (`c08940d`, signed off for the owner by the foreman after its own check,
   GA-19): a PR tour now tells the truth about the diff itself. A file turned into a folder tours instead of failing, an
@@ -72,19 +74,21 @@ here and found via the reference table below.
 - **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
 - **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
-- **T-69** (bug) — a stop's short summary keeps its opening when its first sentence names a file — landed `33eba91`, accepted (GA-25), at release
+- **T-69** (bug) — a stop's short summary keeps its opening when its first sentence names a file — landed `33eba91`, accepted (GA-25), at monitor
 - **T-70** (feature) — stop transitions: the code glides to the stop's lines, the highlight sweeps in — landed `d162dd9`, accepted (GA-25), at monitor
-- **T-71** (feature) — play mode: the tour runs stop by stop on its own, with captions — in build (GA-25)
-- **T-72** (feature) — narration: play mode speaks each stop in a voice-lab voice — after the motion kit's narration step (GA-25)
-- **T-73** (feature) — a narrated clip export of a tour or a range of its stops — after the motion kit's narration step (GA-25)
+- **T-71** (feature) — play mode: the tour runs stop by stop on its own, with captions — landed `6e1bb04`, accepted (GA-25), at monitor
+- **T-72** (feature) — narration: play mode speaks each stop in a voice-lab voice, captions in sync — in build (GA-25)
+- **T-73** (feature) — a narrated clip export of a tour or a range of its stops — in build (GA-25)
+- **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — intake (filed 2026-12-01; not in GA-25)
+- **T-81** (bug) — `repo-tour tour --help` runs a whole model-written tour instead of printing help — intake (filed 2026-12-01)
 
 ## Waiting on
 
 <!-- Holds: "waiting at <gate> on <keyholder> since <date>, ping sent to
      <channel>" — no session should discover a hold by archaeology (ruling 24). -->
 
-- **T-72, T-73** — their build waits on the shared motion kit's narration step (another repo's work); refine and plan
-  may run first. **T-55** and **T-68** are parked for the owner.
+- **T-73**'s voice half waits on T-72 landing; its recorder half is in build now. **T-55** and **T-68** are parked for
+  the owner.
 - **T-21** and **T-33** — the owner said "not now" (GA-14, GA-15). **T-19** — parked by the owner (GA-13).
 
 ## Recent past (~15 items / ~30 days)
