@@ -246,6 +246,27 @@ export function clipTimeline(stops: ClipStop[], rate: number | null = null): Cli
 /** Past this, a stop's voice and the page's length for it disagree: the tour was rebuilt without its voice. */
 const LENGTH_SLACK_S = 0.05;
 
+type Wav = ReturnType<typeof readWav>;
+
+/**
+ * A stop's master, read and held to the length the page gives the stop: the kit sets a voice's timings.duration
+ * from its master's samples, and T-72 gives a voiced stop that duration, so a master of another length (or none
+ * that reads) is damaged. The WAV, or why it cannot be used.
+ */
+function readMaster(file: string, duration: number): { wav: Wav } | { why: string } {
+  let wav: Wav;
+  try {
+    wav = readWav(fs.readFileSync(file));
+  } catch (e) {
+    return { why: e instanceof ClipRefusal ? `is ${e.message}` : `cannot be read (${String((e as NodeJS.ErrnoException).code ?? (e as Error).message)})` };
+  }
+  const secs = wav.data.length / wav.format.blockAlign / wav.format.sampleRate;
+  if (Math.abs(secs - duration) > LENGTH_SLACK_S) {
+    return { why: `lasts ${secs.toFixed(2)} s, but the page gives the stop ${duration.toFixed(2)} s` };
+  }
+  return { wav };
+}
+
 const sameFormat = (a: WavFormat, b: WavFormat): boolean =>
   a.audioFormat === b.audioFormat && a.channels === b.channels && a.sampleRate === b.sampleRate
   && a.bitsPerSample === b.bitsPerSample && a.blockAlign === b.blockAlign;
@@ -259,12 +280,10 @@ const describe = (f: WavFormat): string => `${f.sampleRate} Hz, ${f.bitsPerSampl
  */
 export function joinVoice(stops: ClipStop[], out: string): Joined | null {
   const masters = stops.map((s) => {
-    if (!s.master || !fs.existsSync(s.master) || !fs.statSync(s.master).isFile()) return null;
-    try {
-      return readWav(fs.readFileSync(s.master));
-    } catch (e) {
-      throw new ClipRefusal(`stop ${s.stop}'s voice ${inert(s.master)}: ${(e as Error).message}`);
-    }
+    if (!s.master || !isFile(s.master)) return null;
+    const m = readMaster(s.master, s.duration);
+    if ('why' in m) throw new ClipRefusal(`stop ${s.stop}'s voice ${inert(m.why)}`);
+    return m.wav;
   });
   const firstAt = masters.findIndex(Boolean);
   if (firstAt < 0) return null;
@@ -274,13 +293,6 @@ export function joinVoice(stops: ClipStop[], out: string): Joined | null {
     if (m && !sameFormat(m.format, first.format)) {
       throw new ClipRefusal(`stops ${stops[firstAt]!.stop} and ${stops[i]!.stop} have voices in two formats `
         + `(${describe(first.format)}; ${describe(m.format)}): rebuild the tour's voice`);
-    }
-    if (m) {
-      const secs = m.data.length / ba / rate;
-      if (Math.abs(secs - stops[i]!.duration) > LENGTH_SLACK_S) {
-        throw new ClipRefusal(`stop ${stops[i]!.stop}'s voice lasts ${secs.toFixed(2)} s, but the page gives the stop `
-          + `${stops[i]!.duration.toFixed(2)} s: rebuild the tour with its voice (repo-tour tour <repo> --voice --fresh)`);
-      }
     }
   });
 
@@ -335,6 +347,44 @@ export function readPlay(html: string): PlayStop[] | null {
   }
   return null;
 }
+
+/** A voice cache key as T-72 writes one (tourplay.ts takes no other): a name in the cache folder, never a path. */
+const VOICE_KEY = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Each stop's voice cache key, from the page's `window.__VOICE__` (T-72: per stop `{src, key}` or null), or null for
+ * a page with no voice. Read, like `__PLAY__`, from the script element the page writes, never from a mention of it.
+ */
+export function readVoiceKeys(html: string): (string | null)[] | null {
+  // every such element, the first that holds a key, as readPlay reads __PLAY__
+  for (const m of html.matchAll(/<script>\s*window\.__VOICE__\s*=\s*([\s\S]*?);?\s*<\/script>/g)) {
+    let v: unknown;
+    try { v = JSON.parse(m[1]!); } catch { continue; }
+    if (!Array.isArray(v)) continue;
+    const keys = v.map((s): string | null => {
+      const key = s && typeof s === 'object' ? (s as { key?: unknown }).key : null;
+      return typeof key === 'string' && VOICE_KEY.test(key) ? key : null;
+    });
+    if (keys.some(Boolean)) return keys;
+  }
+  return null;
+}
+
+/** repo-tour's own package folder (src/.. or dist/..). */
+function packageRoot(): string {
+  return path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+}
+
+/**
+ * T-72's voice cache, where `repo-tour tour --voice` writes each stop's master (`<key>/narration.wav`):
+ * REPO_TOUR_VOICE_CACHE, else repo-tour's own `.cache/voice`. The same rule as the tour command's.
+ */
+export function voiceCache(env: NodeJS.ProcessEnv = process.env): string {
+  return env.REPO_TOUR_VOICE_CACHE || path.join(packageRoot(), '.cache', 'voice');
+}
+
+const isFile = (p: string): boolean => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const isLink = (p: string): boolean => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
 /** JSON that is safe inside a <script>: nothing in it can close the element. */
 function embed(v: unknown): string {
@@ -441,15 +491,25 @@ export interface PreparedClip {
   timeline: ClipTimeline;
   joined: Joined | null;
   clipPage: string;
+  /** stops in the range whose voice the page names but the voice cache no longer has: silent, with captions */
+  voiceLost: number[];
+  /** stops in the range whose master the cache holds but cannot be used (cut short, not a WAV, unreadable):
+   * silent, with captions, each with its cache folder, to delete so `tour --voice` makes it again */
+  voiceDamaged: { stop: number; folder: string; why: string }[];
+  /** where their voice was looked for */
+  voiceCache: string | null;
+  /** the page has a voice (some stop of the tour, in the range or not) */
+  tourVoiced: boolean;
 }
 
 /**
  * Everything before the recording: the range, the out folder, the sound and the clip page. Every refusal comes
- * before anything is written. `voiceFor(stop)` names a stop's kit master, when the tour has one.
+ * before anything is written. A stop's kit master is `voiceFor(stop)` when given, else the one the page names
+ * (`window.__VOICE__`) in `voiceCache`.
  */
 export function prepareClip(o: {
   page: string; stops: string | null; out: string | null; fps: number; width: number;
-  repoName: string; repoPath: string | null; voiceFor?: (stop: number) => string | null;
+  repoName: string; repoPath: string | null; voiceFor?: (stop: number) => string | null; voiceCache?: string | null;
 }): PreparedClip {
   if (!(o.fps >= FPS_RANGE[0] && o.fps <= FPS_RANGE[1])) {
     throw new ClipRefusal(`--fps ${o.fps}: between ${FPS_RANGE[0]} and ${FPS_RANGE[1]}`);
@@ -478,22 +538,57 @@ export function prepareClip(o: {
     const named = others.slice(0, 3).map(inert).join(', ') + (others.length > 3 ? ', …' : '');
     throw new ClipRefusal(`--out ${inert(out)} already holds other files (${named}); pick a new or empty folder`);
   }
+  // the clip writes into its own names there (voice/, clip.mp4, …): one that is a link would be written through
+  const linked = held.filter((n) => CLIP_OWN.has(n) && isLink(path.join(out, n))).sort();
+  if (linked.length) {
+    throw new ClipRefusal(`--out ${inert(out)} holds ${linked.map(inert).join(', ')} as a link, where the clip writes `
+      + 'its own; pick a new or empty folder');
+  }
+  const keys = o.voiceFor ? null : readVoiceKeys(html);
+  const cache = keys ? (o.voiceCache ?? voiceCache()) : null;
+  const masterOf = (stop: number): string | null => {
+    if (o.voiceFor) return o.voiceFor(stop);
+    const key = cache ? keys![stop - 1] : null;
+    return key ? path.join(cache!, key, 'narration.wav') : null;
+  };
   const stops: ClipStop[] = play.slice(from - 1, to).map((p, k) => ({
-    stop: from + k, duration: p.duration, beats: p.beats, master: o.voiceFor?.(from + k) ?? null,
+    stop: from + k, duration: p.duration, beats: p.beats, master: masterOf(from + k),
   }));
   const pagePath = path.join(out, 'clip-page.html');
+  const voiceLost = keys ? stops.filter((s) => keys[s.stop - 1] && !(s.master && isFile(s.master))).map((s) => s.stop) : [];
+  // a master the cache holds but cannot be used plays silent, and is named, rather than stopping the clip: the
+  // tour would reuse it as it is, so the way out is to delete its folder
+  const voiceDamaged: PreparedClip['voiceDamaged'] = [];
+  if (keys) {
+    for (const s of stops) {
+      if (!s.master || !isFile(s.master)) continue;
+      const m = readMaster(s.master, s.duration);
+      if ('why' in m) { voiceDamaged.push({ stop: s.stop, folder: path.dirname(s.master), why: m.why }); s.master = null; }
+    }
+  }
+  const voiceDir = path.join(out, 'voice');
+  // an earlier clip's sound in this folder is not this clip's
+  const clearVoice = (): void => {
+    for (const f of ['narration.wav', 'timings.json']) fs.rmSync(path.join(voiceDir, f), { force: true });
+    try { fs.rmdirSync(voiceDir); } catch { /* not there, or holds something else */ }
+  };
   let joined: Joined | null;
   let timeline: ClipTimeline;
   try {
-    joined = joinVoice(stops, path.join(out, 'voice'));
+    clearVoice();
+    joined = joinVoice(stops, voiceDir);
     timeline = joined ? joined.timeline : clipTimeline(stops);
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(pagePath, clipPage(html, clipShim(play.length, timeline, !!joined)));
   } catch (e) {
+    try { clearVoice(); } catch { /* the refusal below says why */ }
     if (e instanceof ClipRefusal) throw e;
     throw new ClipRefusal(`--out ${inert(out)} cannot be written (${inert(String((e as NodeJS.ErrnoException).code ?? (e as Error).message))})`);
   }
-  return { page: o.page, out, from, to, count: play.length, timeline, joined, clipPage: pagePath };
+  return {
+    page: o.page, out, from, to, count: play.length, timeline, joined, clipPage: pagePath,
+    voiceLost, voiceDamaged, voiceCache: cache, tourVoiced: !!keys,
+  };
 }
 
 // ------------------------------------------------------------------ the recording
@@ -521,7 +616,7 @@ export function recorderArgs(prep: Pick<PreparedClip, 'clipPage' | 'out' | 'join
 
 /** repo-tour's own package folder, when playwright-core resolves from it: clip.mjs's PW_DIR. */
 function ownPlaywright(): string | null {
-  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const root = packageRoot();
   try { createRequire(path.join(root, 'x.js')).resolve('playwright-core/package.json'); return root; } catch { return null; }
 }
 
