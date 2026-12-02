@@ -443,6 +443,9 @@ export const TOUR_PLAY_SCRIPT = `
       st.t = Math.min(d, audio.currentTime);
       return;
     }
+    // the voice was started and has begun, and nothing in the page paused it (hush clears want): it was paused from
+    // outside. A frame can run before the browser delivers the pause event, so this is checked here too.
+    if (vo.cur === st.stop && vo.want && !audio.ended) { st.t = clampT(st.stop, audio.currentTime); pause(); return; }
     if (st.t < d) say();
   }
   if (audio) {
