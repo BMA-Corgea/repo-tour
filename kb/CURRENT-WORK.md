@@ -11,15 +11,17 @@ here and found via the reference table below.
      what, why, where it stands, what is next. Never pruned while live. -->
 
 - **Foreman run 2026-12-01 (tokens and motion, the tour lane; GA-25, the owner's form of 2026-12-01):** the tour
-  starts to move. **T-70 is accepted** (`d162dd9`, accepted for the owner by the foreman after its own check, GA-25):
+  starts to move. **T-70 is complete** (`d162dd9`, accepted for the owner by the foreman after its own check, GA-25):
   Next and Back now move the tour. The code pane glides to the stop's lines and the highlight sweeps in, the page
-  itself never scrolls, and reduced motion jumps straight there. **T-69 is accepted** (`33eba91`, GA-25): a stop's
+  itself never scrolls, and reduced motion jumps straight there. **T-69 is complete** (`33eba91`, GA-25): a stop's
   short summary keeps its opening words when its first sentence names a file (autoSQL's "demo" stop read "py compiles
-  it to SQL…"). **T-71 is accepted** (`6e1bb04`, GA-25): a Play button runs the tour by itself, stop by stop, with
+  it to SQL…"). **T-71 is complete** (`6e1bb04`, GA-25): a Play button runs the tour by itself, stop by stop, with
   the stop's words as captions under the code in short beats; Pause holds it, Back and Next work mid-play, and reduced
-  motion starts nothing by itself. **T-72** (narration: Play speaks each stop) and **T-73** (a narrated clip export) are
-  in build on the shared motion kit's narration step (app-template `21c9279`; T-73 is pinned to `87ac3bc`). The tour
-  page stays one offline file; reduced motion shows each stop's end state. **T-77** (a safeguard on the served page,
+  motion starts nothing by itself. **T-72 is landed** (`7f3d841`, at uat): Play speaks each stop through the shared
+  motion kit's narration step, the captions change beat when the voice does, and a stop the voice could not pass plays
+  as captions only. The tour page stays one offline file. Its acceptance waits on one more change (a reworded beat must
+  keep every name the stop's text has) and a rerun of two real tours: it voiced 26 of 30 stops, and the bar is 27.
+  **T-73** (a narrated clip export) is ready on its branch, not landed; it lands after T-72's last change. **T-77** (a safeguard on the served page,
   `ca0a41f`) landed under a standing answer of the owner's (GA-26) and waits at uat for him.
 - **Foreman run 2026-11-11 (the owner busy, then away from 5:35 pm Denver; announcements A-20261111-1712-5c46 and
   A-20261111-1731-24c9):** **T-58 is complete** (`c08940d`, signed off for the owner by the foreman after its own check,
@@ -75,11 +77,8 @@ here and found via the reference table below.
 - **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
 - **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
-- **T-69** (bug) — a stop's short summary keeps its opening when its first sentence names a file — landed `33eba91`, accepted (GA-25), at monitor
-- **T-70** (feature) — stop transitions: the code glides to the stop's lines, the highlight sweeps in — landed `d162dd9`, accepted (GA-25), at monitor
-- **T-71** (feature) — play mode: the tour runs stop by stop on its own, with captions — landed `6e1bb04`, accepted (GA-25), at monitor
-- **T-72** (feature) — narration: play mode speaks each stop in a voice-lab voice, captions in sync — in build (GA-25)
-- **T-73** (feature) — a narrated clip export of a tour or a range of its stops — in build (GA-25)
+- **T-72** (feature) — narration: play mode speaks each stop in a voice-lab voice, captions in sync — landed `7f3d841`, at uat; acceptance waits on the name check and a rerun of both tours (GA-25)
+- **T-73** (feature) — a narrated clip export of a tour or a range of its stops — ready on its branch, not landed; lands after T-72's last change (GA-25)
 - **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — intake (filed 2026-12-01; not in GA-25)
 - **T-81** (bug) — `repo-tour tour --help` runs a whole model-written tour instead of printing help — intake (filed 2026-12-01)
 - **T-77** (bug) — a safeguard on the served page — landed `ca0a41f`; waiting at uat on the owner (GA-26)
@@ -89,8 +88,9 @@ here and found via the reference table below.
 <!-- Holds: "waiting at <gate> on <keyholder> since <date>, ping sent to
      <channel>" — no session should discover a hold by archaeology (ruling 24). -->
 
-- **T-73**'s voice half waits on T-72 landing; its recorder half is in build now. **T-55** and **T-68** are parked for
-  the owner.
+- **T-73** waits on T-72's last change (the name check) before it lands. **T-72**'s acceptance waits on that change
+  and a rerun of repo-tour's own tour and a cold autoSQL tour (bars: 27 of 30 stops voiced, and 90%). **T-55** and
+  **T-68** are parked for the owner.
 - **T-21** and **T-33** — the owner said "not now" (GA-14, GA-15). **T-19** — parked by the owner (GA-13).
 - **T-77** — waiting at uat on the owner since 2026-12-01: its acceptance is his (it was built under his standing
   answer, GA-26); held for the run's RESUME.
@@ -100,6 +100,10 @@ here and found via the reference table below.
 <!-- One line per completed item, WITH the why. Newest first. Prune from the
      bottom; the permanent record lives in tickets, events.jsonl, and wiki. -->
 
+- 2026-12-02 **T-72 landed** (`7f3d841`) — Play speaks each stop, captions on the words; held at uat until its voice
+  covers 27 of 30 stops on a rerun.
+- 2026-12-02 **T-69, T-70, T-71 complete** (`33eba91`, `d162dd9`, `6e1bb04`) — the tour moves between stops and runs
+  itself with captions, the first steps to a tour GIMS can show a buyer.
 - 2026-11-17 **T-63, T-59, T-67 accepted** by the owner on the evidence (GA-24); they sit at release.
 - 2026-11-11 **T-67, T-59, T-63 landed** (`6ba0f11`, `237dfab`, `50d71d5`) — a repository can no longer steer repo-tour
   through what it commits: no endless read of a planted file, no write through a planted link, no escape sequence or
