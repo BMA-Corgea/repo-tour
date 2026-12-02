@@ -29,6 +29,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { inert } from './inert.js';
 import { voiceCacheDir } from './voice.js';
+import { embedJson } from './embed.js';
 
 /** A refusal said to the reader as it is: one line, nothing written. */
 export class ClipRefusal extends Error {
@@ -379,13 +380,6 @@ function packageRoot(): string {
 const isFile = (p: string): boolean => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const isLink = (p: string): boolean => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
-/** JSON that is safe inside a <script>: nothing in it can close the element. */
-function embed(v: unknown): string {
-  return JSON.stringify(v)
-    .replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-}
-
 /**
  * The shim clip.mjs records through: plain JS, no library. It mounts only over the page it was made for (`count`
  * stops, with play mode), wraps the stage in `<figure id="tour-clip">` with a caption (`.mk-cap`, written by
@@ -396,7 +390,7 @@ function embed(v: unknown): string {
 export function clipShim(count: number, timeline: ClipTimeline, narrated: boolean): string {
   return `(function () {
   'use strict';
-  var COUNT = ${Math.trunc(count)}, T = ${embed(timeline)}, NARRATED = ${narrated ? 'true' : 'false'};
+  var COUNT = ${Math.trunc(count)}, T = ${embedJson(timeline)}, NARRATED = ${narrated ? 'true' : 'false'};
   function mount() {
     var tour = window.__tour, play = window.__tourPlay;
     if (!tour || typeof tour.count !== 'function') throw new Error('clip: this page has no tour');
@@ -413,7 +407,7 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
     var stage = document.getElementById('codepanel'), col = stage && stage.parentNode;
     if (!col || !col.parentNode) throw new Error('clip: this page has no stage (#codepanel)');
     var fig = document.createElement('figure');
-    fig.id = ${JSON.stringify(SCENE_ID)};
+    fig.id = ${embedJson(SCENE_ID)};
     col.parentNode.insertBefore(fig, col);
     var head = document.createElement('p'); head.className = 'tc-stop'; fig.appendChild(head);
     fig.appendChild(col);
@@ -445,7 +439,7 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
       }
     };
     window.MotionKit = { players: {} };
-    window.MotionKit.players[${JSON.stringify(SCENE_ID)}] = player;
+    window.MotionKit.players[${embedJson(SCENE_ID)}] = player;
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount); else mount();
 })();`;
