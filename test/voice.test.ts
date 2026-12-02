@@ -1,0 +1,281 @@
+/**
+ * T-72: each stop read aloud in the voice lab's Michael voice, through the motion kit's own narrate step.
+ *
+ * The real narrate needs the voice lab, minutes of CPU and 3 GB; these tests use a stand-in with the same call,
+ * the same exit codes and the same files (test/fixtures/voice/fake-narrate). What they pin:
+ *   - speakable(): the words Kokoro is given. The T-72 spike (evidence spike/b.log) showed raw code names fail the
+ *     kit's word check every take ("builder.py" heard "BuilderPie", "src/repoview.ts" heard "SRC slash RepoView,
+ *     TS"); the spoken forms passed (spike/a.log).
+ *   - one narrate call per stop, cached by a hash of what is said, so an unchanged tour voices nothing new;
+ *   - a stop the word check rejects keeps no audio and is named; a machine without the lab gets no voice and one line;
+ *   - repository text reaches narrate only as JSON in a file, never through a shell;
+ *   - the inline budget: stops are inlined in tour order while they fit, the rest go beside the page.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  speakable, voiceScript, voiceKey, fitBudget, voiceStops, voiceLine, savedTourServes, base64Size,
+  type VoiceResult,
+} from '../src/voice.js';
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const FAKE = path.join(REPO_ROOT, 'test', 'fixtures', 'voice', 'fake-narrate');
+const TSX = pathToFileURL(path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+
+let scratch: string;
+beforeAll(() => { scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-tour-t72-')); });
+afterAll(() => { fs.rmSync(scratch, { recursive: true, force: true }); });
+const fresh = (name: string): string => fs.mkdtempSync(path.join(scratch, `${name}-`));
+const calls = (log: string): number => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0);
+
+describe('speakable: the words the voice is given', () => {
+  it("the spike's failing beats become the forms that passed the word check", () => {
+    expect(speakable('builder.py assembles picks, and picks_host.py runs the demo.'))
+      .toBe('builder assembles picks, and picks host runs the demo.');
+    expect(speakable('It imports src/repoview.ts and calls renderRepoView.'))
+      .toBe('It imports repoview and calls render repo view.');
+  });
+
+  it('a file name says its stem, in words', () => {
+    expect(speakable('builder.py')).toBe('builder');
+    expect(speakable('__init__.py')).toBe('init');
+    expect(speakable('dashboard-steps.jsx')).toBe('dashboard steps');
+    expect(speakable('tour-motion.test.ts')).toBe('tour motion test');
+    expect(speakable('See README.md first.')).toBe('See readme first.');
+    expect(speakable('.gitignore')).toBe('gitignore');
+  });
+
+  it('a path says its last part', () => {
+    expect(speakable('src/cli.ts')).toBe('cli');
+    expect(speakable('handed to demo/server/seed.py,')).toBe('handed to seed,');
+    expect(speakable('the src/build/ folder')).toBe('the build folder');
+    expect(speakable('read/write access')).toBe('read write access');
+  });
+
+  it('an identifier splits at its case and underscores', () => {
+    expect(speakable('TOUR_BOOTSTRAP')).toBe('tour bootstrap');
+    expect(speakable('calls compress() first')).toBe('calls compress first');
+    expect(speakable('an HTMLParser')).toBe('an HTML parser');
+    expect(speakable('the TourRecord type')).toBe('the tour record type');
+  });
+
+  it('plain words, brand names, acronyms and numbers are left as they are', () => {
+    const plain = 'This system compiles dashboard expressions into Postgres SQL and proves that compiler.';
+    expect(speakable(plain)).toBe(plain);
+    expect(speakable('Written in TypeScript on Node.js, hosted on GitHub.')).toBe('Written in TypeScript on Node.js, hosted on GitHub.');
+    expect(speakable('42 code files, 18,269 lines, 636 public symbols.')).toBe('42 code files, 18,269 lines, 636 public symbols.');
+  });
+
+  it('abbreviations are said in full, and marks the voice cannot say are dropped', () => {
+    expect(speakable('Small files, e.g. config, load first.')).toBe('Small files, for example config, load first.');
+    expect(speakable('one owner (i.e. the CLI) writes it')).toBe('one owner that is the CLI writes it');
+    expect(speakable('it calls `narrate` — then [stops].')).toBe('it calls narrate, then stops.');
+    expect(speakable('in & out')).toBe('in and out');
+    expect(speakable('see https://example.com/a/b.html for more')).toBe('see a link for more');
+  });
+
+  it('markup in repository text is spoken as words, never kept as markup', () => {
+    const s = speakable('<img src=x onerror=alert(1)> "quoted" text');
+    expect(s).not.toMatch(/[<>"=]/);
+  });
+});
+
+describe('the script, its key and the budget', () => {
+  it('one kit beat per caption beat, in Michael at speed 1', () => {
+    const s = voiceScript(['builder.py starts it.', 'Then it stops.']);
+    expect(s).toEqual({ voice: 'am_michael', speed: 1, beats: ['builder starts it.', 'Then it stops.'] });
+  });
+
+  it('a beat with nothing to say leaves the stop unvoiced', () => {
+    expect(voiceScript(['Fine.', '`{}` []'])).toBeNull();
+    expect(voiceScript([])).toBeNull();
+  });
+
+  it('the key changes with what is said and with the kit, and nothing else', () => {
+    const a = voiceScript(['One.', 'Two.'])!;
+    expect(voiceKey(a, 'kit1')).toBe(voiceKey(voiceScript(['One.', 'Two.'])!, 'kit1'));
+    expect(voiceKey(a, 'kit1')).not.toBe(voiceKey(voiceScript(['One.', 'Two!'])!, 'kit1'));
+    expect(voiceKey(a, 'kit1')).not.toBe(voiceKey(a, 'kit2'));
+    expect(voiceKey(a, 'kit1')).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('stops are inlined in tour order while they fit; the rest go beside the page', () => {
+    expect(base64Size(3)).toBe(4);
+    expect(base64Size(4)).toBe(8);
+    const sizes = [3, 3, 3, null, 3, 3];   // bytes of MP3, null for a stop with no voice
+    // 4 base64 bytes each; a budget of 12 holds three
+    expect(fitBudget(sizes, 12)).toEqual(['inline', 'inline', 'inline', null, 'beside', 'beside']);
+    expect(fitBudget(sizes, 100)).toEqual(['inline', 'inline', 'inline', null, 'inline', 'inline']);
+    // once one stop spills, every later stop does, so the inlined ones are a run from the start
+    expect(fitBudget([3, 30, 3], 12)).toEqual(['inline', 'beside', 'beside']);
+  });
+
+  it('a saved tour is reused only when it has the voice that was asked for', () => {
+    expect(savedTourServes({ voice: undefined }, false)).toBe(true);
+    expect(savedTourServes({ voice: undefined }, true)).toBe(false);
+    expect(savedTourServes({ voice: { voiced: 0, stops: 5 } }, true)).toBe(false);
+    expect(savedTourServes({ voice: { voiced: 4, stops: 5 } }, true)).toBe(true);
+    expect(savedTourServes({ voice: { voiced: 4, stops: 5 } }, false)).toBe(true);
+  });
+});
+
+describe('voiceStops: one narrate call per stop, through the kit', () => {
+  const stops = [['builder.py starts it.'], ['Then picks_host.py runs.', 'It ends.'], ['A last stop.']];
+
+  it('voices every stop, then an unchanged tour voices nothing new', async () => {
+    const cache = fresh('cache'), log = path.join(fresh('log'), 'calls');
+    const env = { FAKE_NARRATE_LOG: log };
+    const first = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env });
+    expect(calls(log)).toBe(3);
+    expect(first.made).toBe(3);
+    expect(first.fromCache).toBe(0);
+    expect(first.stops.every((s) => s !== null)).toBe(true);
+    const s1 = first.stops[1]!;
+    expect(s1.starts).toHaveLength(2);
+    expect(s1.starts[0]).toBeCloseTo(0.3, 3);
+    expect(s1.duration).toBeGreaterThan(s1.starts[1]!);
+    expect(fs.readFileSync(s1.mp3).length).toBe(fs.readFileSync(path.join(REPO_ROOT, 'test/fixtures/voice/tone.mp3')).length);
+    expect(fs.existsSync(s1.wav)).toBe(true);
+
+    const again = await voiceStops(stops, { cacheDir: cache, narrate: FAKE, env });
+    expect(calls(log)).toBe(3);               // no new call
+    expect(again.fromCache).toBe(3);
+    expect(again.made).toBe(0);
+    expect(again.stops.map((s) => s?.key)).toEqual(first.stops.map((s) => s?.key));
+
+    // one edited stop is voiced again; the others come from the cache
+    const edited = [stops[0]!, ['Then picks_host.py runs.', 'It ends here.'], stops[2]!];
+    const third = await voiceStops(edited, { cacheDir: cache, narrate: FAKE, env });
+    expect(calls(log)).toBe(4);
+    expect([third.fromCache, third.made]).toEqual([2, 1]);
+  });
+
+  it('a stop the word check rejects keeps no audio and is named; the others are voiced', async () => {
+    const cache = fresh('cache');
+    const r = await voiceStops([['Fine.'], ['This one is UNSAYABLE.'], ['Also fine.']], { cacheDir: cache, narrate: FAKE });
+    expect(r.stops[0]).not.toBeNull();
+    expect(r.stops[1]).toBeNull();
+    expect(r.stops[2]).not.toBeNull();
+    expect(r.rejected).toEqual([2]);
+    // nothing of the rejected stop is left in the cache to be mistaken for a voice later
+    const left = fs.readdirSync(cache).filter((d) => fs.existsSync(path.join(cache, d, 'timings.json')));
+    expect(left).toHaveLength(2);
+    expect(voiceLine(r)).toMatch(/stop 2 not voiced: the word check failed/);
+  });
+
+  it('a machine where narrate cannot run gets no voice and one line, and stops trying', async () => {
+    const log = path.join(fresh('log'), 'calls');
+    const r = await voiceStops(stops, { cacheDir: fresh('cache'), narrate: FAKE, env: { FAKE_NARRATE_CANNOT: '1', FAKE_NARRATE_LOG: log } });
+    expect(calls(log)).toBe(1);
+    expect(r.stops.every((s) => s === null)).toBe(true);
+    expect(r.cannot).toMatch(/no voice lab/);
+    const line = voiceLine(r);
+    expect(line.split('\n')).toHaveLength(1);
+    expect(line).toMatch(/^not made/);
+  });
+
+  it('no narrate on this machine at all: no voice and one line', async () => {
+    const r = await voiceStops(stops, { cacheDir: fresh('cache'), narrate: path.join(scratch, 'no-such-narrate') });
+    expect(r.stops.every((s) => s === null)).toBe(true);
+    expect(voiceLine(r)).toMatch(/^not made: the motion kit's narrate is not on this machine/);
+  });
+
+  it('repository text reaches narrate only as JSON in a file, never through a shell', async () => {
+    const dir = fresh('inject');
+    const canary = path.join(dir, 'pwned');
+    const hostile = `It runs $(touch ${canary}) and \`touch ${canary}\`; "quoted" '; touch ${canary}; echo '`;
+    const r = await voiceStops([[hostile]], { cacheDir: fresh('cache'), narrate: FAKE });
+    expect(fs.existsSync(canary)).toBe(false);
+    expect(r.stops[0]).not.toBeNull();
+    const script = JSON.parse(fs.readFileSync(path.join(path.dirname(r.stops[0]!.mp3), 'script.json'), 'utf8'));
+    expect(script.beats).toEqual([speakable(hostile)]);
+  });
+
+  it('a stop with nothing to say is not sent to narrate', async () => {
+    const log = path.join(fresh('log'), 'calls');
+    const r = await voiceStops([['`{}`'], ['Words.']], { cacheDir: fresh('cache'), narrate: FAKE, env: { FAKE_NARRATE_LOG: log } });
+    expect(calls(log)).toBe(1);
+    expect(r.stops[0]).toBeNull();
+    expect(r.silent).toEqual([1]);
+  });
+});
+
+describe('the one voice line', () => {
+  const base: VoiceResult = { stops: [], made: 0, fromCache: 0, rejected: [], silent: [], cannot: null, missing: false };
+  it('counts what came from the cache, what was voiced and what was not', () => {
+    const v = { key: 'k', dir: 'd', mp3: 'm', wav: 'w', duration: 1, starts: [0.3], mp3Bytes: 10 };
+    const r: VoiceResult = { ...base, stops: [v, v, v, null], made: 1, fromCache: 2, rejected: [4] };
+    expect(voiceLine(r)).toBe('4 stops: 2 from the cache, 1 voiced, stop 4 not voiced: the word check failed');
+  });
+  it('names stops past the budget and where their voice went', () => {
+    const v = { key: 'k', dir: 'd', mp3: 'm', wav: 'w', duration: 1, starts: [0.3], mp3Bytes: 10 };
+    const r: VoiceResult = { ...base, stops: [v, v, v], made: 3 };
+    expect(voiceLine(r, { beside: [2, 3], folder: 'view.voice' }))
+      .toBe('3 stops: 3 voiced; stops 2 to 3 in view.voice/, past the 12 MB inline budget');
+  });
+});
+
+/** Run the CLI from src through tsx, from an empty folder, and capture every byte it prints. */
+async function cli(args: string[], env: Record<string, string> = {}): Promise<{ code: number | null; out: string }> {
+  const child = spawn(process.execPath, ['--import', TSX, path.join(REPO_ROOT, 'src', 'cli.ts'), ...args], {
+    cwd: fresh('cwd'), env: { ...process.env, TMPDIR: fresh('tmp'), ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '';
+  child.stdout.on('data', (b: Buffer) => { out += b.toString(); });
+  child.stderr.on('data', (b: Buffer) => { out += b.toString(); });
+  const code = await new Promise<number | null>((resolve) => child.on('exit', (c) => resolve(c)));
+  return { code, out };
+}
+
+function smallRepo(): string {
+  const repo = fresh('repo');
+  fs.writeFileSync(path.join(repo, 'app.ts'), 'import { helper } from "./helper.js";\nexport function main() { return helper(2); }\n');
+  fs.writeFileSync(path.join(repo, 'helper.ts'), '/** doubles it */\nexport function helper(n: number) { return n * 2; }\n');
+  return repo;
+}
+
+describe('repo-tour tour --voice', () => {
+  it('without --voice: no narrate call, and one line that says no voice was made', async () => {
+    const log = path.join(fresh('log'), 'calls');
+    const view = path.join(fresh('out'), 'view.html');
+    const r = await cli(['tour', smallRepo(), '--no-write', '--no-interpret', '--view', view],
+      { REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: fresh('cache'), FAKE_NARRATE_LOG: log });
+    expect(r.code, r.out).toBe(0);
+    expect(calls(log)).toBe(0);
+    const lines = r.out.split('\n').filter((l) => /^\s*voice\s/.test(l));
+    expect(lines, r.out).toHaveLength(1);
+    expect(lines[0]).toMatch(/none \(add --voice to read each stop aloud\)/);
+  }, 60_000);
+
+  it('with --voice: each stop voiced once, and a rebuild voices nothing new', async () => {
+    const log = path.join(fresh('log'), 'calls');
+    const cache = fresh('cache');
+    const repo = smallRepo();
+    const env = { REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: cache, FAKE_NARRATE_LOG: log };
+    const view = path.join(fresh('out'), 'view.html');
+    const a = await cli(['tour', repo, '--voice', '--no-write', '--no-interpret', '--view', view], env);
+    expect(a.code, a.out).toBe(0);
+    const made = calls(log);
+    expect(made).toBeGreaterThan(0);
+    expect(a.out).toMatch(new RegExp(`voice\\s+${made} stops: ${made} voiced`));
+    const b = await cli(['tour', repo, '--voice', '--no-write', '--no-interpret', '--view', view], env);
+    expect(b.code, b.out).toBe(0);
+    expect(calls(log)).toBe(made);
+    expect(b.out).toMatch(new RegExp(`voice\\s+${made} stops: ${made} from the cache`));
+  }, 90_000);
+
+  it('with --voice on a machine without the voice lab: the tour still builds, and one line says so', async () => {
+    const view = path.join(fresh('out'), 'view.html');
+    const r = await cli(['tour', smallRepo(), '--voice', '--no-write', '--no-interpret', '--view', view],
+      { REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: fresh('cache'), FAKE_NARRATE_CANNOT: '1' });
+    expect(r.code, r.out).toBe(0);
+    expect(fs.existsSync(view)).toBe(true);
+    const lines = r.out.split('\n').filter((l) => /^\s*voice\s/.test(l));
+    expect(lines, r.out).toHaveLength(1);
+    expect(lines[0]).toMatch(/not made: narrate could not run \(narrate: no voice lab venv/);
+  }, 60_000);
+});
