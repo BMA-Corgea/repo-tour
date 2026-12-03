@@ -21,7 +21,7 @@ here and found via the reference table below.
   each stop through the shared motion kit's narration step, and the captions change beat when the voice does. A stop
   the voice could not pass plays as captions only. The tour page stays one offline file. A reworded beat keeps every
   name the stop's text has. On main's build, repo-tour's own tour voiced 29 of 30 stops and a cold autoSQL tour 31 of
-  33. **T-73 is landed and accepted** (`c536e2f`, GA-25): `repo-tour clip` turns a tour, or a range of its stops,
+  33. **T-73 is complete** (`c536e2f`, GA-25): `repo-tour clip` turns a tour, or a range of its stops,
   into an MP4 a phone plays. Michael reads each stop within 0.1 s of its start, with the captions under the code and a
   contact sheet beside it. Stops 4-8 of repo-tour's own tour make a 3.4 MB clip of two minutes. The clip cuts between
   stops. **T-77** (a safeguard on the served page, `ca0a41f`) is complete: the owner accepted it (GA-27). **T-80** (a
@@ -80,8 +80,7 @@ here and found via the reference table below.
 - **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
 - **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
-- **T-73** (feature) — a narrated clip export of a tour or a range of its stops — landed `c536e2f`, accepted (GA-25), at release
-- **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — intake; the owner said yes (GA-27): building now; its accept stays the owner's
+- **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — build; the owner said yes (GA-27); its accept stays the owner's
 - **T-81** (bug) — `repo-tour tour --help` runs a whole model-written tour instead of printing help — intake (filed 2026-12-01)
 - **T-88** (techdebt) — Follow-ups found in the 2026-12-01 run, kept as one ticket — intake, parked for the owner
 
@@ -99,8 +98,8 @@ here and found via the reference table below.
 <!-- One line per completed item, WITH the why. Newest first. Prune from the
      bottom; the permanent record lives in tickets, events.jsonl, and wiki. -->
 
-- 2026-12-02 **T-73 landed and accepted** (`c536e2f`, GA-25) — `repo-tour clip` makes a narrated MP4 of a tour or a
-  range of its stops: the proof GIMS can show a buyer.
+- 2026-12-02 **T-73 complete** (`c536e2f`, GA-25) — `repo-tour clip` makes a narrated MP4 of a tour or a range of
+  its stops, the proof GIMS can show a buyer; after landing it made a 76 s, 2.6 MB clip of autoSQL's tour (monitor).
 - 2026-12-02 **T-72 complete** (`7f3d841`, `e6bcbed`, GA-25) — Play speaks each stop in Michael's voice; the rerun
   voiced 29 of 30 stops (bar 27) and a cold autoSQL tour 31 of 33 (bar 90%).
 - 2026-12-02 **T-72's name guard landed** (`e6bcbed`) — a reworded caption keeps every name in the stop's text, so a
