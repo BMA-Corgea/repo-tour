@@ -370,6 +370,8 @@ export const TOUR_PLAY_SCRIPT = `
   // T-80: the stop whose move from the stop before a seek put on the page (held, or rested since), its length in ms,
   // and whether that seek is moving the tour now
   var held = -1, heldLen = 0, seeking = false;
+  // the pane as a held seek left it at rest: a later seek trusts that rest only while the pane still shows it
+  var restSig = null;
   var shown = null;
   function tour() { return window.__tour; }
   function tl(n) { return data[n] || { duration: 0, beats: [] }; }
@@ -516,6 +518,9 @@ export const TOUR_PLAY_SCRIPT = `
   function frame(now) {
     st.raf = 0;
     if (!st.playing || !st.inView || document.hidden) { hush(); return; }
+    // a move held by name (go(n, {motion: 'held'})) has no clock: while play runs, it rests, so the stop plays on
+    var hm = window.__tourMotion, hc = hm && hm.current ? hm.current() : null;
+    if (hc && hc.held) tour().seek();
     var d = tl(st.stop).duration;
     // T-72: a stop with a voice playing runs on the voice's clock
     if (speaking(st.stop)) follow(d);
@@ -599,8 +604,10 @@ export const TOUR_PLAY_SCRIPT = `
   function seekMove(m, n, t) {
     t = clampT(n, t);
     var ms = t * 1000, c = m.current();
+    // a move that rested by something other than a seek (a citation re-marking the pane, the reader's scroll)
+    // left another frame behind: it is built again
     var on = held === n && tour().index() === n && st.stop === n &&
-      (c ? c.held && c.index === n : ms >= heldLen);
+      (c ? c.held && c.index === n : ms >= heldLen && restSig !== null && paneSig() === restSig);
     if (!on) {
       seeking = true;
       pendingT = null;
@@ -609,12 +616,24 @@ export const TOUR_PLAY_SCRIPT = `
       tour().go(n, { motion: 'held' });
       seeking = false;
       c = m.current();
-      held = n; heldLen = c ? c.length : 0;
+      held = n; heldLen = c ? c.length : 0; restSig = null;
     }
     if (m.current()) m.at(ms);
+    if (!m.current() && restSig === null) restSig = paneSig();
     hush();
     st.t = t; st.last = 0; render();
     return Promise.resolve(api.state());
+  }
+
+  /** What the pane shows at rest: its scroll, file and marked lines, and the diagram's lit parts. */
+  function paneSig() {
+    var code = document.getElementById('code'), arch = document.getElementById('archpanel');
+    var hits = code ? Array.prototype.map.call(code.querySelectorAll('tr.hit'), function (tr) { return tr.id; }).join(',') : '';
+    var lit = Array.prototype.map.call(document.querySelectorAll('.archsvg .node.on'), function (g) {
+      return g.getAttribute('data-part');
+    }).join(',');
+    var file = window.__repo && window.__repo.current ? window.__repo.current() : '';
+    return [code ? code.scrollTop : -1, file, hits, arch && arch.classList.contains('on') ? 1 : 0, lit].join('|');
   }
 
   btn.addEventListener('click', function () { if (st.playing) pause(); else { prime(); play(); } });

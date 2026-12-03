@@ -295,8 +295,17 @@ export const TOUR_MOTION_SCRIPT = `
   function current() {
     var m = cur;
     if (!m) return null;
-    var g = m.glide;
-    return { index: m.index, held: !!m.held, ms: m.ms, length: m.length,
+    var g = m.glide, ms = m.ms;
+    // a live move's clock is its animations' after the glide ends (and its only clock when it has no glide)
+    if (!m.held) {
+      for (var k = 0; k < m.anims.length; k++) {
+        var t = null;
+        try { t = m.anims[k].currentTime; } catch (e) { /* gone */ }
+        if (t != null && +t > ms) ms = +t;
+      }
+      ms = Math.min(ms, m.length);
+    }
+    return { index: m.index, held: !!m.held, ms: ms, length: m.length,
       glide: g ? { from: g.from, to: g.to, t0: g.t0, dropped: g.dropped } : null };
   }
 

@@ -738,6 +738,82 @@ describe('T-80: a move can be set to a time', () => {
     await ctx.close();
   }, 30_000);
 
+  // auto-review finding 1: a move ended by something that sends no tour:stop (a citation, the reader) must not
+  // leave its frame behind for the next held seek
+  it('a held seek after something else ended the move shows the frame a fresh seek shows', async () => {
+    const { ctx, page } = await open80(true);
+    const r = await page.evaluate(async () => {
+      const p = (window as any).__tourPlay, repo = (window as any).__repo, code = document.getElementById('code')!;
+      const look = () => ({ top: code.scrollTop, hits: Array.from(code.querySelectorAll('tr.hit')).map((tr) => tr.id).join(',') });
+      await p.seek(0, 0.1);
+      await p.seek(2, 2.0, { motion: true });
+      const fresh = look();
+      // a citation re-marks the pane while the move is held
+      await p.seek(0, 0.1);
+      await p.seek(2, 0.2, { motion: true });
+      repo.mark(5, 9);
+      await new Promise((res) => setTimeout(res, 50));   // the MutationObserver has run
+      await p.seek(2, 2.0, { motion: true });
+      const afterMark = look();
+      // the reader scrolls after the move has rested
+      await p.seek(2, 2.0, { motion: true });
+      code.scrollTop = 0;
+      await p.seek(2, 2.1, { motion: true });
+      const afterScroll = look();
+      return { fresh, afterMark, afterScroll };
+    });
+    expect(r.afterMark, 'after a citation re-marked the held move').toEqual(r.fresh);
+    expect(r.afterScroll, 'after the reader scrolled the rested move').toEqual(r.fresh);
+    await ctx.close();
+  }, 30_000);
+
+  // auto-review finding 2
+  it('Play does not stall when a held move is made by name while it plays', async () => {
+    const { ctx, page } = await open80(false);
+    const r = await page.evaluate(async () => {
+      const p = (window as any).__tourPlay, t = (window as any).__tour;
+      await t.go(1, { motion: false });
+      p.rate = 4;
+      p.play();
+      t.go(2, { motion: 'held' });
+      const until = performance.now() + 15_000;
+      while (p.state().stop === 2 && performance.now() < until) await new Promise((res) => setTimeout(res, 50));
+      const s = p.state();
+      p.pause();
+      return { stop: s.stop };
+    });
+    expect(r.stop, 'play moved on from stop 2').toBe(3);
+    await ctx.close();
+  }, 30_000);
+
+  // auto-review finding 4: a live move's ms runs to its end, not only to the glide's end
+  it('current().ms of a live move is the move’s own time, past the glide and with no glide', async () => {
+    const { ctx, page } = await open80(false);
+    const r = await page.evaluate(async ({ moves }) => {
+      const t = (window as any).__tour, m = (window as any).__tourMotion;
+      const out: Array<{ ms: number; sweep: number }> = [];
+      for (const [a, b, past] of moves) {
+        await t.go(a, { motion: false });
+        const p = t.go(b);
+        const sweep = () => {
+          const td = document.querySelector('#code tr.hit td.ln');
+          const an = td ? td.getAnimations()[0] : null;
+          return an && an.currentTime != null ? Number(an.currentTime) : -1;
+        };
+        while (t.moving() && sweep() < past) await new Promise((res) => requestAnimationFrame(res));
+        const c = m.current();
+        out.push({ ms: c ? c.ms : -1, sweep: sweep() });
+        await p;
+      }
+      return out;
+    }, { moves: [[1, 2, 500], [4, 5, 60]] });
+    for (const o of r) {
+      expect(o.sweep, 'sampled mid-sweep').toBeGreaterThan(0);
+      expect(Math.abs(o.ms - o.sweep), `ms ${o.ms} against the sweep's ${o.sweep}`).toBeLessThanOrEqual(1);
+    }
+    await ctx.close();
+  }, 30_000);
+
   it('a live tour under reduced motion still jumps: Next makes no move to hold', async () => {
     const { ctx, page } = await open80(true);
     const r = await page.evaluate(async () => {
