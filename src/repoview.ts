@@ -921,7 +921,9 @@ const TOUR_BOOTSTRAP = `
     if (window.__askStopChanged) window.__askStopChanged();
     // T-71: play mode follows every move, whoever asked for it, from the moment it starts.
     document.dispatchEvent(new CustomEvent('tour:stop', { detail: { index: n } }));
-    return motion ? motion.run(before, n, !(opts && opts.motion === false)) : Promise.resolve({ index: n, seeked: false, superseded: false });
+    // T-80: { motion: 'held' } builds the move with no clock, for a clip to set to each frame's time
+    var how = opts && opts.motion === 'held' ? 'held' : !(opts && opts.motion === false);
+    return motion ? motion.run(before, n, how) : Promise.resolve({ index: n, seeked: false, superseded: false });
   }
 
   // ---- disclosure: per-stop press, plus a global toggle for deep-read mode
@@ -1041,7 +1043,8 @@ const TOUR_BOOTSTRAP = `
     index: function () { return i; },
     count: function () { return defs.length; },
     /**
-     * Show stop n, with motion unless { motion: false }. Resolves { index, seeked, superseded } at
+     * Show stop n, with motion unless { motion: false }. { motion: 'held' } builds the move and holds it at its
+     * start for window.__tourMotion.at(ms) to set (T-80, a clip); it rests only when set to its end or cut. Resolves { index, seeked, superseded } at
      * rest: seeked if seek() or anything else ended it early, superseded if something else did
      * (the next move, leaving the tour, a citation re-marking the code pane on a code stop), so the
      * page may no longer be at stop n.

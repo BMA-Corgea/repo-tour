@@ -563,18 +563,76 @@ describe('the shim over a real built tour page: what clip.mjs screenshots', () =
     await ctx.close();
   });
 
-  it('is as tall when clip.mjs measures it (seek(0) not yet settled) as in every frame: no caption line cut off', async () => {
-    const { page, ctx } = await openClip();
-    // clip.mjs measures the figure in the same task as p.seek(0), without waiting for it (the kit at 87ac3bc)
-    const measured = await page.evaluate(() => {
-      const p = (window as any).MotionKit.players['tour-clip'];
-      p.seek(0);
-      return document.getElementById('tour-clip')!.getBoundingClientRect().height;
-    });
-    for (const t of [0, 0.2, 9]) {
-      const f = await look(page, t);
-      expect(f.fig!.h, `the figure at ${t} s against the height clip.mjs took`).toBeLessThanOrEqual(Math.ceil(measured));
+  // T-80 replaced T-73's 'is as tall when clip.mjs measures it (seek(0) not yet settled)': that pinned a
+  // workaround (the stop line filled before the seek, a fixed 36 px line) for the kit at 87ac3bc, which took the
+  // figure's height once. The kit at 676c771 measures the figure at every frame, so the stop line is written once
+  // the page is at the stop, and what has to hold is that nothing in the figure is cut off in any frame.
+  it('a two-line caption and the stop line are whole in every frame: nothing in the figure is cut off', async () => {
+    const { page, ctx, tl } = await openClip(480);   // narrow, so a caption wraps
+    const ts = [0, 0.2, tl.stops[1]!.start, tl.stops[1]!.start + 0.2, tl.duration - 0.05];
+    let twoLines = 0;
+    for (const t of ts) {
+      await look(page, t);
+      const r = await page.evaluate(() => {
+        const fig = document.getElementById('tour-clip')!.getBoundingClientRect();
+        const one = (sel: string) => {
+          const el = document.querySelector('#tour-clip ' + sel) as HTMLElement;
+          const b = el.getBoundingClientRect();
+          return { top: b.top, bottom: b.bottom, scroll: el.scrollHeight, client: el.clientHeight,
+            lines: Math.round((b.height - parseFloat(getComputedStyle(el).paddingTop) - parseFloat(getComputedStyle(el).paddingBottom))
+              / parseFloat(getComputedStyle(el).lineHeight)) };
+        };
+        return { fig: { top: fig.top, bottom: fig.bottom }, cap: one('.mk-cap'), head: one('.tc-stop'),
+          headText: document.querySelector('#tour-clip .tc-stop')!.textContent };
+      });
+      for (const k of ['cap', 'head'] as const) {
+        expect(r[k].top, `${k} at ${t} s starts inside the figure`).toBeGreaterThanOrEqual(r.fig.top);
+        expect(r[k].bottom, `${k} at ${t} s ends inside the figure`).toBeLessThanOrEqual(r.fig.bottom + 0.5);
+        expect(r[k].scroll, `${k} at ${t} s has no hidden overflow`).toBeLessThanOrEqual(r[k].client + 1);
+      }
+      expect(r.headText, `the stop line at ${t} s names the stop and its title`).toMatch(/^Stop \d of 3 · \S/);
+      if (r.cap.lines >= 2) twoLines++;
     }
+    expect(twoLines, 'some frame carries a caption of two lines or more').toBeGreaterThan(0);
+    await ctx.close();
+  });
+
+  it('T-80: glides into the next stop: the frames mid-move differ from both ends, in order; the first stop is a still', async () => {
+    const { page, ctx, errors, tl } = await openClip();
+    const s3 = tl.stops[1]!.start;
+    const frame = (t: number) => page.evaluate(async (tt) => {
+      await (window as any).MotionKit.players['tour-clip'].seek(tt);
+      const code = document.querySelector('#tour-clip .code') as HTMLElement;
+      const m = (window as any).__tourMotion;
+      return {
+        stop: (window as any).__tourPlay.state().stop,
+        line: document.querySelector('#tour-clip .tc-stop')!.textContent,
+        top: code.scrollTop,
+        sizes: [...document.querySelectorAll('#tour-clip tr.hit td.ln')].map((td) => getComputedStyle(td).backgroundSize),
+        anims: document.getAnimations().length,
+        held: !!(m.current && m.current()),
+      };
+    }, t);
+    const first = await frame(0);
+    expect(first.held, 'the clip starts on a still: the first stop is not moved into').toBe(false);
+    expect(first.anims).toBe(0);
+    const before = await frame(s3 - 0.05);
+    const mids = [];
+    for (const dt of [0, 0.1, 0.2, 0.3, 0.4, 0.55, 0.7]) mids.push(await frame(s3 + dt));
+    const after = await frame(s3 + 1.6);
+    expect(before.stop).toBe(1);
+    expect(after.stop).toBe(2);
+    expect(after.held, 'the move has rested by 1.6 s').toBe(false);
+    expect(mids[0]!.line, 'the stop line changes at the move’s first frame').toBe('Stop 3 of 3 · Into util');
+    const key = (f: typeof before) => JSON.stringify([f.top, f.sizes]);
+    const between = mids.filter((f) => key(f) !== key(before) && key(f) !== key(after));
+    expect(between.length, `frames mid-move unlike both ends (${mids.map((f) => f.top).join(',')})`).toBeGreaterThanOrEqual(3);
+    const tops = mids.map((f) => f.top).concat(after.top);
+    for (let k = 1; k < tops.length; k++) expect(tops[k]!, `the pane only moves toward the stop (${tops.join(',')})`).toBeGreaterThanOrEqual(tops[k - 1]!);
+    // a frame is a function of its time: the same time again, after others, is the same frame
+    expect(await frame(s3 + 0.2)).toEqual(mids[2]);
+    expect(await frame(s3 + 0.1)).toEqual(mids[1]);
+    expect(errors).toEqual([]);
     await ctx.close();
   });
 });
@@ -810,7 +868,7 @@ describe('repo-tour clip', () => {
 });
 
 describe('recorderArgs and findRecorder', () => {
-  it('passes --narration only when the clip has a voice, and never --motion (stop changes are cuts: D-5e20f1f4)', () => {
+  it('passes --narration only when the clip has a voice, and never --motion (the page sets each move to the frame’s time itself: T-80)', () => {
     const out = path.join(homeScratch, 'args');
     const base = { clipPage: path.join(out, 'clip-page.html'), out, joined: null } as any;
     expect(recorderArgs(base, 15, 960)).toEqual([base.clipPage, out, '--scene', 'tour-clip', '--fps', '15', '--width', '960']);

@@ -367,6 +367,9 @@ export const TOUR_PLAY_SCRIPT = `
   // on: play has been started in this visit to the tour, so captions show. t: seconds into the stop.
   var st = { on: false, playing: false, stop: -1, t: 0, raf: 0, last: 0, inView: true };
   var pendingT = null;   // a seek's t, taken up when its stop shows
+  // T-80: the stop whose move from the stop before a seek put on the page (held, or rested since), its length in ms,
+  // and whether that seek is moving the tour now
+  var held = -1, heldLen = 0, seeking = false;
   var shown = null;
   function tour() { return window.__tour; }
   function tl(n) { return data[n] || { duration: 0, beats: [] }; }
@@ -538,6 +541,7 @@ export const TOUR_PLAY_SCRIPT = `
   // Every move the tour makes, whoever asked for it (play, Back, Next, a chapter, End tour).
   document.addEventListener('tour:stop', function (e) {
     var n = e.detail ? e.detail.index : -1;
+    if (!seeking) held = -1;   // any other move leaves the clip's move behind
     hush();   // the voice of the stop play is leaving stops here; the next stop's starts once its move rests
     if (vo.noted >= 0 && n !== vo.noted) { vo.noted = -1; note(''); }   // that note was about the stop left
     if (n < 0) { st.on = false; st.playing = false; st.stop = -1; st.t = 0; pendingT = null; halt(); note(''); render(); return; }
@@ -551,6 +555,8 @@ export const TOUR_PLAY_SCRIPT = `
 
   function play() {
     if (!data.length) return api;
+    var hm = window.__tourMotion, hc = hm && hm.current ? hm.current() : null;
+    if (hc && hc.held) tour().seek();   // a move held for a clip has no clock: it rests, and the stop plays on
     st.on = true;
     st.playing = true;
     var idx = tour().index();
@@ -566,10 +572,15 @@ export const TOUR_PLAY_SCRIPT = `
    * Returns a promise of play's state, resolved once the page has settled on that stop and beat:
    * the tour's own go(n, {motion: false}) promise, then the caption set. A clip recorder seeks
    * frame by frame and awaits each one. No stop n rejects with a RangeError, as go() does.
+   * T-80: seek(n, t, { motion: true }) instead shows the move into stop n from stop n-1, set to t (seekMove,
+   * below); stop 0, or play while playing, still jumps.
    */
-  function seek(n, t) {
+  function seek(n, t, opts) {
     if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n >= data.length) return Promise.reject(new RangeError('no stop ' + n));
     st.on = true;
+    var m = window.__tourMotion;
+    if (opts && opts.motion === true && n > 0 && !st.playing && m && typeof m.at === 'function') return seekMove(m, n, t);
+    held = -1;
     if (n === tour().index() && n === st.stop) {
       tour().seek();
       hush();   // the voice is cued again from t on the next frame
@@ -578,6 +589,32 @@ export const TOUR_PLAY_SCRIPT = `
     }
     pendingT = t;
     return tour().go(n, { motion: false }).then(function () { render(); return api.state(); });
+  }
+
+  /**
+   * T-80: stop n at t seconds, with the move into it from stop n-1 set to t (the clip's frames). The page first
+   * rests on stop n-1 (a jump), then holds the move into n at t: so the frame depends on n and t alone, whatever
+   * was shown before. A seek within the same move only sets its time. Resolves at once: nothing waits on a clock.
+   */
+  function seekMove(m, n, t) {
+    t = clampT(n, t);
+    var ms = t * 1000, c = m.current();
+    var on = held === n && tour().index() === n && st.stop === n &&
+      (c ? c.held && c.index === n : ms >= heldLen);
+    if (!on) {
+      seeking = true;
+      pendingT = null;
+      tour().go(n - 1, { motion: false });
+      pendingT = t;
+      tour().go(n, { motion: 'held' });
+      seeking = false;
+      c = m.current();
+      held = n; heldLen = c ? c.length : 0;
+    }
+    if (m.current()) m.at(ms);
+    hush();
+    st.t = t; st.last = 0; render();
+    return Promise.resolve(api.state());
   }
 
   btn.addEventListener('click', function () { if (st.playing) pause(); else { prime(); play(); } });

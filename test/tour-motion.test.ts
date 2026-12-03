@@ -475,3 +475,278 @@ describe('T-70: the tour moves between stops', () => {
     await ctx.close();
   }, 60_000);
 });
+
+// ------------------------------------------------------------------ T-80: a move set to a time
+
+/**
+ * T-80 — a recorded clip glides between stops. A clip is recorded frame by frame by seeking the page to each
+ * time, so a move has to be settable to a time: `go(n, { motion: 'held' })` builds the move with no clock, and
+ * `__tourMotion.at(ms)` sets it to ms from its start. Its own page, with moves short and long, up and down.
+ */
+const T80_STEPS: CodeStep[] = [
+  stop({ title: 'Deep in main', file: 'app/main.ts', startLine: 300, endLine: 305 }),  // 0
+  stop({ title: 'A little up', file: 'app/main.ts', startLine: 282, endLine: 285 }),   // 1: short, up
+  stop({ title: 'Far up main', file: 'app/main.ts', startLine: 40, endLine: 44 }),     // 2: long, up
+  stop({ title: 'A little down', file: 'app/main.ts', startLine: 58, endLine: 61 }),   // 3: short, down
+  stop({ title: 'Far down main', file: 'app/main.ts', startLine: 420, endLine: 426 }), // 4: long, down
+  stop({ title: 'Into util', file: 'lib/util.ts', startLine: 400, endLine: 409 }),     // 5: a new file
+  stop({ title: 'The lib part', architecture: { part: 'lib' } }),                      // 6: diagram
+  stop({ title: 'The core part', architecture: { part: 'core' } }),                    // 7: a part lights
+];
+const MOVES: Array<{ from: number; to: number; what: string }> = [
+  { from: 0, to: 1, what: 'short, up' }, { from: 1, to: 2, what: 'long, up' },
+  { from: 2, to: 3, what: 'short, down' }, { from: 3, to: 4, what: 'long, down' }, { from: 4, to: 5, what: 'a new file' },
+];
+/** The move's curve, written here from the ticket (ease-in-out cubic over 450 ms), not read from the page. */
+const GLIDE = 450;
+const curve = (from: number, to: number, ms: number): number => {
+  const t = Math.min(1, Math.max(0, ms / GLIDE));
+  const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  return from + (to - from) * e;
+};
+
+describe('T-80: a move can be set to a time', () => {
+  let page80 = '';
+  beforeAll(async () => {
+    const r = await digest(dir, { write: false });
+    page80 = path.join(dir, 'tour80.html');
+    fs.writeFileSync(page80, renderRepoView(r, {
+      steps: T80_STEPS, itinerary: ['app/main.ts', 'lib/util.ts', 'core/base.ts'], architecture: ARCH,
+    }));
+  }, 120_000);
+
+  async function open80(reduced: boolean) {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: reduced ? 'reduce' : 'no-preference' });
+    await ctx.setOffline(true);
+    await ctx.route('**/*', (route) => (route.request().url().startsWith('file:') ? route.continue() : (blocked.push(route.request().url()), route.abort())));
+    const page = await ctx.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto(pathToFileURL(page80).href);
+    return { ctx, page, errors };
+  }
+
+  /** The resting scroll of stop n with no motion, from a still page. */
+  async function restTop(page: Page, n: number): Promise<number> {
+    return page.evaluate(async (k) => {
+      await (window as any).__tour.go(k, { motion: false });
+      return document.getElementById('code')!.scrollTop;
+    }, n);
+  }
+
+  it('a held move set to 0, 25, 50, 75 and 100% of it is on its curve, its highlight at that time; 100% is the rest', async () => {
+    for (const reduced of [false, true]) {
+      const { ctx, page, errors } = await open80(reduced);
+      for (const mv of MOVES) {
+        const toTop = await restTop(page, mv.to);
+        for (const pct of [0, 25, 50, 75, 100]) {
+          const r = await page.evaluate(async ({ a, b, pct }) => {
+            const t = (window as any).__tour, m = (window as any).__tourMotion;
+            await t.go(a, { motion: false });
+            const before = document.getElementById('code')!.scrollTop;
+            t.go(b, { motion: 'held' });
+            const c = m.current && m.current();
+            if (!c) return { none: true } as any;
+            const ms = (c.length * pct) / 100;
+            m.at(ms);
+            const anims = document.getAnimations();
+            const sizes = Array.from(document.querySelectorAll('#code tr.hit td.ln')).map((td) => getComputedStyle(td).backgroundSize);
+            const after = m.current();
+            // two frames later nothing has moved on its own: no clock runs a held move
+            const top = document.getElementById('code')!.scrollTop;
+            await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+            return {
+              none: false, before, ms, length: c.length, glide: c.glide, held: c.held, index: c.index, top,
+              later: document.getElementById('code')!.scrollTop,
+              times: anims.map((x) => [x.playState, x.currentTime]), sizes, after, moving: t.moving(),
+            };
+          }, { a: mv.from, b: mv.to, pct });
+          const tag = `${mv.what} (${mv.from} to ${mv.to}) at ${pct}%${reduced ? ', reduced motion' : ''}`;
+          expect(r.none, `go(n, {motion:'held'}) makes a move to set (${tag})`).toBe(false);
+          expect(r.held, tag).toBe(true);
+          expect(r.index, tag).toBe(mv.to);
+          expect(r.glide, `${tag}: the move glides`).not.toBeNull();
+          expect(r.glide.to, `${tag}: the glide ends on the stop's resting scroll`).toBe(toTop);
+          expect(r.later, `${tag}: a held move does not run by itself`).toBe(r.top);
+          if (pct === 100) {
+            expect(r.after, `${tag}: at its end the move rests`).toBeNull();
+            expect(r.moving, tag).toBe(false);
+            expect(r.top, tag).toBe(toTop);
+            expect(r.times, `${tag}: no animation outlives the move`).toEqual([]);
+            continue;
+          }
+          expect(Math.abs(r.top - curve(r.glide.from, r.glide.to, r.ms)), `${tag}: scroll ${r.top} on the curve`).toBeLessThanOrEqual(2);
+          expect(r.moving, tag).toBe(true);
+          for (const [state, ct] of r.times) {
+            expect(state, `${tag}: every animation of a held move is paused`).toBe('paused');
+            expect(Math.abs((ct as number) - r.ms), `${tag}: every animation is at the move's time`).toBeLessThan(0.01);
+          }
+          // the sweep starts after the glide: while the glide runs, no line of the range is painted yet
+          if (r.ms < GLIDE) for (const s of r.sizes) expect(s, `${tag}: no sweep during the glide`).toBe('0% 100%');
+          if (pct === 75 && r.ms > GLIDE + 80) {
+            expect(r.sizes.some((s: string) => s !== '0% 100%'), `${tag}: the sweep has begun after the glide`).toBe(true);
+          }
+        }
+      }
+      expect(errors).toEqual([]);
+      await ctx.close();
+    }
+  }, 120_000);
+
+  it('the same time gives the same frame, whatever the page showed before; a move to a diagram part lights at that time', async () => {
+    const { ctx, page } = await open80(false);
+    const shot = (a: number, b: number, ms: number, detour: number) => page.evaluate(async ({ a, b, ms, detour }) => {
+      const t = (window as any).__tour, m = (window as any).__tourMotion;
+      await t.go(detour, { motion: false });
+      await t.go(a, { motion: false });
+      t.go(b, { motion: 'held' });
+      m.at(ms);
+      return {
+        top: document.getElementById('code')!.scrollTop,
+        sizes: Array.from(document.querySelectorAll('#code tr.hit td.ln')).map((td) => getComputedStyle(td).backgroundSize),
+        ops: Array.from(document.querySelectorAll('.archsvg .node')).map((g) => getComputedStyle(g).opacity),
+      };
+    }, { a, b, ms, detour });
+    for (const ms of [120, 300, 600]) {
+      expect(await shot(3, 4, ms, 7), `3 to 4 at ${ms} ms after a diagram stop`).toEqual(await shot(3, 4, ms, 5));
+    }
+    const mid = await shot(6, 7, 190, 0);
+    const end = await shot(6, 7, 5000, 0);
+    expect(mid.ops, 'midway, the diagram is between how it looked and how it rests').not.toEqual(end.ops);
+    await ctx.close();
+  }, 60_000);
+
+  it('a live glide lies on the same curve, within one frame’s travel', async () => {
+    const { ctx, page } = await open80(false);
+    for (const mv of [MOVES[1]!, MOVES[3]!, MOVES[4]!]) {
+      const r = await page.evaluate(async ({ a, b }) => {
+        const t = (window as any).__tour, m = (window as any).__tourMotion, code = document.getElementById('code')!;
+        await t.go(a, { motion: false });
+        const p = t.go(b);
+        const seen: Array<[number, number]> = [];
+        let g: any = null;
+        while (t.moving()) {
+          const now: number = await new Promise((res) => requestAnimationFrame(res));
+          const c = m.current && m.current();
+          if (c && c.glide) g = c.glide;
+          seen.push([now, code.scrollTop]);
+        }
+        await p;
+        return { g, seen, end: code.scrollTop };
+      }, { a: mv.from, b: mv.to });
+      expect(r.g, `${mv.what}: current() reports the live glide`).not.toBeNull();
+      expect(r.g.t0, `${mv.what}: and when it started`).toBeGreaterThan(0);
+      const frame = 1000 / 60;
+      let onCurve = 0;
+      for (const [now, top] of r.seen) {
+        const ms = now - r.g.t0;
+        if (ms < 0 || ms > GLIDE) continue;
+        const travel = Math.abs(curve(r.g.from, r.g.to, ms + frame) - curve(r.g.from, r.g.to, ms));
+        expect(Math.abs(top - curve(r.g.from, r.g.to, ms)), `${mv.what}: scroll ${top} at ${ms.toFixed(1)} ms`).toBeLessThanOrEqual(travel + 1);
+        onCurve++;
+      }
+      expect(onCurve, `${mv.what}: frames sampled mid-glide`).toBeGreaterThanOrEqual(5);
+    }
+    await ctx.close();
+  }, 60_000);
+
+  it('a live move given a time stops its clock there', async () => {
+    const { ctx, page } = await open80(false);
+    const r = await page.evaluate(async () => {
+      const t = (window as any).__tour, m = (window as any).__tourMotion, code = document.getElementById('code')!;
+      await t.go(1, { motion: false });
+      t.go(2);
+      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      m.at(200);
+      const c = m.current();
+      const top = code.scrollTop;
+      await new Promise((res) => setTimeout(res, 300));
+      return { held: c.held, g: c.glide, top, later: code.scrollTop, moving: t.moving(),
+        states: document.getAnimations().map((a) => a.playState) };
+    });
+    expect(r.held).toBe(true);
+    expect(Math.abs(r.top - curve(r.g.from, r.g.to, 200))).toBeLessThanOrEqual(2);
+    expect(r.later).toBe(r.top);
+    expect(r.moving).toBe(true);
+    for (const s of r.states) expect(s).toBe('paused');
+    await ctx.close();
+  }, 60_000);
+
+  it('play seeks into a move: seek(n, t, {motion: true}) is the move from stop n-1 at t, the same in any order', async () => {
+    const { ctx, page, errors } = await open80(true);   // a clip records under reduced motion
+    const look = (n: number, t: number, motion: boolean) => page.evaluate(async ({ n, t, motion }) => {
+      const p = (window as any).__tourPlay, m = (window as any).__tourMotion;
+      const s = await p.seek(n, t, motion ? { motion: true } : undefined);
+      const c = m.current && m.current();
+      return {
+        stop: s.stop, t: s.t, caption: s.caption, held: !!(c && c.held), from: c && c.glide ? c.glide.from : null,
+        title: document.getElementById('gtitle')!.textContent,
+        top: document.getElementById('code')!.scrollTop,
+        sizes: Array.from(document.querySelectorAll('#code tr.hit td.ln')).map((td) => getComputedStyle(td).backgroundSize),
+        anims: document.getAnimations().map((a) => [a.playState, a.currentTime]),
+      };
+    }, { n, t, motion });
+    const ts = [0, 0.1, 0.2, 0.3, 0.45, 0.6, 2];
+    const inOrder = [];
+    for (const t of ts) inOrder.push(await look(2, t, true));
+    // the same times, backwards, each after a detour elsewhere in the tour
+    const shuffled: unknown[] = [];
+    for (const t of [...ts].reverse()) {
+      await look(5, 0.3, true);
+      await look(0, 0.1, false);
+      shuffled.unshift(await look(2, t, true));
+    }
+    expect(shuffled).toEqual(inOrder);
+    expect(inOrder[0]!.stop).toBe(2);
+    expect(inOrder[0]!.title).toBe('Far up main');
+    expect(inOrder[0]!.held, 'at 0 s the move into stop 2 is held at its start').toBe(true);
+    // T-70 starts a long glide at most two pane-heights from the stop, so 0 s is the glide's start, which
+    // is the same for every way in
+    expect(inOrder[0]!.top, 'at 0 s the pane is where the glide starts').toBe(inOrder[0]!.from);
+    const tops = inOrder.map((f) => f.top);
+    for (let k = 1; k < tops.length; k++) expect(tops[k]!, `the pane only moves toward the stop (${tops.join(',')})`).toBeLessThanOrEqual(tops[k - 1]!);
+    expect(new Set(tops.slice(1, 4)).size, 'it is still on its way at 0.1, 0.2 and 0.3 s').toBe(3);
+    expect(inOrder[6]!.held, 'at 2 s the move has rested').toBe(false);
+    expect(inOrder[6]!.anims).toEqual([]);
+    expect(inOrder[6]!.t).toBe(2);
+    // stop 0 has no stop before it: it jumps
+    const zero = await look(0, 0.2, true);
+    expect(zero.held).toBe(false);
+    expect(zero.anims).toEqual([]);
+    // the plain seek is still a jump (T-71's contract)
+    const plain = await look(4, 0.1, false);
+    expect(plain.held).toBe(false);
+    expect(plain.anims).toEqual([]);
+    expect(errors).toEqual([]);
+    await ctx.close();
+  }, 120_000);
+
+  it('Play after a held seek runs on: the held move rests and the stop plays out', async () => {
+    const { ctx, page } = await open80(false);
+    const r = await page.evaluate(async () => {
+      const p = (window as any).__tourPlay, t = (window as any).__tour;
+      await p.seek(2, 0.1, { motion: true });
+      p.rate = 4;
+      p.play();
+      const until = performance.now() + 15_000;
+      while (p.state().stop === 2 && performance.now() < until) await new Promise((res) => setTimeout(res, 50));
+      const s = p.state();
+      p.pause();
+      return { stop: s.stop, moving: t.moving() };
+    });
+    expect(r.stop, 'play moved on from stop 2').toBe(3);
+    await ctx.close();
+  }, 30_000);
+
+  it('a live tour under reduced motion still jumps: Next makes no move to hold', async () => {
+    const { ctx, page } = await open80(true);
+    const r = await page.evaluate(async () => {
+      const t = (window as any).__tour, m = (window as any).__tourMotion;
+      await t.go(1, { motion: false });
+      (document.getElementById('gnext') as HTMLButtonElement).click();
+      return { current: m.current ? m.current() : 'no current()', anims: document.getAnimations().length, moving: t.moving(), index: t.index() };
+    });
+    expect(r).toEqual({ current: null, anims: 0, moving: false, index: 2 });
+    await ctx.close();
+  }, 30_000);
+});
