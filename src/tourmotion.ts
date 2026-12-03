@@ -26,6 +26,13 @@
  * says something else cut the move short (the next move, leaving the tour, a citation re-marking the code pane on a code stop), so the
  * page may no longer be at that stop. Motion runs only in what is on screen.
  *
+ * T-80 — a move can be set to a time, so a clip recorded frame by frame glides too. \`run(before, n, 'held')\`
+ * builds the same move with no clock: the glide is the same curve as a function of the move's time, and every
+ * Web Animation is paused. \`at(ms)\` sets the move to ms from its start (the pane's scroll on the curve, each
+ * animation's currentTime ms); at or past its end the move rests as a finished one does. Only a caller that
+ * asks by name gets a held move (play's seek for the clip): a reader's Next is a live move, or a jump under
+ * reduced motion. \`current()\` says what move is running and where. A live move given \`at()\` is held there.
+ *
  * Plain browser JavaScript as a string, inlined into the one offline page: no library.
  */
 
@@ -47,6 +54,8 @@ export const TOUR_MOTION_SCRIPT = `
   var GLIDE_MS = 450, SWEEP_MS = 350, LIGHT_MS = 380, STAGGER_MS = 150, MAX_SWEPT = 120;
   var EASE = 'cubic-bezier(.65,0,.35,1)';
   function ease(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+  // the glide's scroll at ms into the move: one curve for a live glide and a held one
+  function glideAt(g, ms) { return Math.round(g.from + (g.to - g.from) * ease(Math.min(1, Math.max(0, ms / GLIDE_MS)))); }
 
   var codeEl = document.getElementById('code');
   var codePanel = document.getElementById('codepanel');
@@ -137,10 +146,14 @@ export const TOUR_MOTION_SCRIPT = `
    * stop's resting frame. Resolves { index, seeked } when the page is at rest.
    */
   function run(before, index, motion) {
-    var move = { index: index, done: false, raf: 0, anims: [], glide: null, table: table(), resolve: null, watch: null };
+    var held = motion === 'held';
+    var move = { index: index, done: false, raf: 0, anims: [], glide: null, table: table(), resolve: null, watch: null,
+      held: held, ms: 0, length: 0 };
     var p = new Promise(function (res) { move.resolve = res; });
     cur = move;
-    if (motion === false || reduced() || document.hidden || !before) { jump(move); return p; }
+    // a held move is asked for by name (a clip being recorded): reduced motion and a hidden tab do not jump it,
+    // as nothing in it runs by itself
+    if (motion === false || !before || (!held && (reduced() || document.hidden))) { jump(move); return p; }
 
     var waits = [];
     var codeNow = shown(codePanel) && inView(codeEl);
@@ -157,17 +170,17 @@ export const TOUR_MOTION_SCRIPT = `
       if (Math.abs(from - to) > 2) {
         codeEl.scrollTop = from;
         move.glide = { from: codeEl.scrollTop, to: to, t0: 0, last: codeEl.scrollTop, dropped: false };
-        waits.push(new Promise(function (done) {
+        if (!held) waits.push(new Promise(function (done) {
           function tick(now) {
             var g = move.glide;
             if (move.done) return done();
             // anything else moving the pane (the reader, a citation, another file) wins
             if (table() !== move.table || Math.abs(codeEl.scrollTop - g.last) > 2) { g.dropped = true; return done(); }
             if (!g.t0) g.t0 = now;
-            var t = Math.min(1, (now - g.t0) / GLIDE_MS);
-            codeEl.scrollTop = Math.round(g.from + (g.to - g.from) * ease(t));
+            move.ms = now - g.t0;
+            codeEl.scrollTop = glideAt(g, move.ms);
             g.last = codeEl.scrollTop;
-            if (t < 1) move.raf = requestAnimationFrame(tick); else done();
+            if (move.ms < GLIDE_MS) move.raf = requestAnimationFrame(tick); else done();
           }
           move.raf = requestAnimationFrame(tick);
         }));
@@ -232,12 +245,68 @@ export const TOUR_MOTION_SCRIPT = `
       move.watch.observe(codeEl, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
     }
 
-    if (!waits.length && !move.anims.length) { rest(move, false, false); return p; }
+    if (!move.glide && !move.anims.length) { rest(move, false, false); return p; }
+    move.length = move.glide ? GLIDE_MS : 0;
+    for (var v = 0; v < move.anims.length; v++) {
+      var end = 0;
+      try { end = move.anims[v].effect.getComputedTiming().endTime; } catch (e) { /* no effect */ }
+      if (end > move.length && end < Infinity) move.length = end;
+    }
+    if (held) { hold(move); return p; }
     for (var w = 0; w < move.anims.length; w++) {
       waits.push(move.anims[w].finished.then(function () {}, function () {}));
     }
     Promise.all(waits).then(function () { rest(move, false, false); });
     return p;
+  }
+
+  /** Stop a move's clock: its glide no longer ticks and every animation is paused where it is. */
+  function hold(move) {
+    if (move.held && move.raf === -1) return;
+    move.held = true;
+    cancelAnimationFrame(move.raf);
+    move.raf = -1;
+    for (var k = 0; k < move.anims.length; k++) { try { move.anims[k].pause(); } catch (e) { /* gone */ } }
+    put(move, move.ms);
+  }
+  function put(move, ms) {
+    move.ms = ms;
+    var g = move.glide;
+    if (g && !g.dropped) {
+      if (table() !== move.table) g.dropped = true;
+      else { codeEl.scrollTop = glideAt(g, ms); g.last = codeEl.scrollTop; }
+    }
+    for (var k = 0; k < move.anims.length; k++) { try { move.anims[k].currentTime = ms; } catch (e) { /* gone */ } }
+  }
+  /**
+   * Set the running move to ms from its start, and hold it there. At or past its end it rests. Returns
+   * current() after, so null once the move has rested (or when no move runs).
+   */
+  function at(ms) {
+    var move = cur;
+    if (!move) return null;
+    ms = Math.max(0, +ms || 0);
+    if (ms >= move.length) { rest(move, false, false); return null; }
+    hold(move);
+    put(move, ms);
+    return current();
+  }
+  /** The running move: its stop, whether it is held, its time and length in ms, and its glide. Null at rest. */
+  function current() {
+    var m = cur;
+    if (!m) return null;
+    var g = m.glide, ms = m.ms;
+    // a live move's clock is its animations' after the glide ends (and its only clock when it has no glide)
+    if (!m.held) {
+      for (var k = 0; k < m.anims.length; k++) {
+        var t = null;
+        try { t = m.anims[k].currentTime; } catch (e) { /* gone */ }
+        if (t != null && +t > ms) ms = +t;
+      }
+      ms = Math.min(ms, m.length);
+    }
+    return { index: m.index, held: !!m.held, ms: ms, length: m.length,
+      glide: g ? { from: g.from, to: g.to, t0: g.t0, dropped: g.dropped } : null };
   }
 
   // a move never runs in a hidden tab: hiding it finishes the move
@@ -249,7 +318,9 @@ export const TOUR_MOTION_SCRIPT = `
     seek: seek,
     cut: cut,
     moving: function () { return !!cur; },
-    reduced: reduced
+    reduced: reduced,
+    at: at,
+    current: current
   };
 })();
 `;

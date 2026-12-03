@@ -18,8 +18,13 @@
  *
  * Then `runClip` hands the page to clip.mjs, with repo-tour's own playwright-core as its PW_DIR.
  *
- * Stop changes in the clip are cuts: clip.mjs records under reduced motion, and T-70's moves cannot be set to a time.
- * clip.mjs's `--motion` is never passed: glides in a clip are a later ticket.
+ * T-80: the clip glides between stops. Each frame seeks play mode to its stop and time with `{ motion: true }`, and
+ * the page sets T-70's move into that stop to the time itself (`__tourMotion.at`), so a frame is a function of its
+ * time alone. The range's first stop jumps, so the clip starts on a still. At a stop change the stop line and the
+ * caption change at the move's first frame (a swap, not a motion), then the code glides, then the highlight sweeps
+ * in: one thing moves at a time. The voice starts with the stop, under the glide. clip.mjs's `--motion` is not
+ * passed: it would re-pin the move's animations to its own clock, and under its default reduced motion nothing
+ * else on the page moves. A page built before T-80 ignores `{ motion: true }` and its clip cuts.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -384,7 +389,8 @@ const isLink = (p: string): boolean => { try { return fs.lstatSync(p).isSymbolic
  * The shim clip.mjs records through: plain JS, no library. It mounts only over the page it was made for (`count`
  * stops, with play mode), wraps the stage in `<figure id="tour-clip">` with a caption (`.mk-cap`, written by
  * textContent) and a bar (`.mk-bar`, which clip.mjs hides), and mounts the kit's player. `seek(t)` finds the stop
- * and the time in it, hands them to play mode's `__tourPlay.seek(index, t)` (0-based, as `__tour.go` counts), and
+ * and the time in it, hands them to play mode's `__tourPlay.seek(index, t, { motion: true })` (0-based, as `__tour.go`
+ * counts; the range's first stop without motion), and
  * resolves once the page has settled there.
  */
 export function clipShim(count: number, timeline: ClipTimeline, narrated: boolean): string {
@@ -411,10 +417,9 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
     col.parentNode.insertBefore(fig, col);
     var head = document.createElement('p'); head.className = 'tc-stop'; fig.appendChild(head);
     fig.appendChild(col);
-    // the stop line is filled at once (clip.mjs measures the figure before its first seek settles), and the
-    // stop's title is added when the page has moved there; CLIP_CSS keeps it one line of a fixed height
-    function stopLine(index, settled) {
-      var s = settled && typeof tour.step === 'function' ? tour.step() : null;
+    // the stop line, written once the page is at the stop (the kit measures the figure at every frame)
+    function stopLine(index) {
+      var s = typeof tour.step === 'function' ? tour.step() : null;
       head.textContent = 'Stop ' + (index + 1) + ' of ' + COUNT + (s && s.title ? ' \u00b7 ' + s.title : '');
     }
     var cap = document.createElement('p'); cap.className = 'mk-cap'; fig.appendChild(cap);
@@ -433,9 +438,9 @@ export function clipShim(count: number, timeline: ClipTimeline, narrated: boolea
       pause: function () { if (typeof play.pause === 'function') play.pause(); },
       seek: function (t) {
         var a = at(t);
-        cap.textContent = a.text;
-        stopLine(a.index, false);
-        return Promise.resolve(play.seek(a.index, a.local)).then(function () { cap.textContent = a.text; stopLine(a.index, true); });
+        // T-80: every stop after the first is shown with its move from the stop before, set to this frame's time
+        var moved = a.index !== T.stops[0].stop - 1 ? { motion: true } : undefined;
+        return Promise.resolve(play.seek(a.index, a.local, moved)).then(function () { cap.textContent = a.text; stopLine(a.index); });
       }
     };
     window.MotionKit = { players: {} };
@@ -455,7 +460,7 @@ export const CLIP_STAGE_PX = 420;
 const CLIP_CSS = `#${SCENE_ID}{margin:0;background:var(--bg,#fff);color:var(--ink,inherit)}
 #${SCENE_ID} #stage{--stage-h:${CLIP_STAGE_PX}px}
 #${SCENE_ID} .tplay{display:none}
-#${SCENE_ID} .tc-stop{margin:0;padding:8px 16px;height:36px;box-sizing:border-box;font:600 14px/20px system-ui,sans-serif;
+#${SCENE_ID} .tc-stop{margin:0;padding:8px 16px;box-sizing:border-box;font:600 14px/20px system-ui,sans-serif;
 color:var(--muted,inherit);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #${SCENE_ID} .mk-cap{margin:0;padding:12px 16px;font:500 18px/1.4 system-ui,sans-serif;color:inherit}
 #${SCENE_ID} .mk-bar{display:none}`;
