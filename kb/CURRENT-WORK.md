@@ -24,8 +24,9 @@ here and found via the reference table below.
   33. **T-73 is complete** (`c536e2f`, GA-25): `repo-tour clip` turns a tour, or a range of its stops,
   into an MP4 a phone plays. Michael reads each stop within 0.1 s of its start, with the captions under the code and a
   contact sheet beside it. Stops 4-8 of repo-tour's own tour make a 3.4 MB clip of two minutes. The clip cuts between
-  stops. **T-77** (a safeguard on the served page, `ca0a41f`) is complete: the owner accepted it (GA-27). **T-80** (a
-  recorded clip glides between stops) starts now: the owner said yes (GA-27), and its accept stays his.
+  stops. **T-77** (a safeguard on the served page, `ca0a41f`) is complete: the owner accepted it (GA-27). **T-80 is
+  landed** (`f529b06`, built under GA-27) and waits at uat for the owner's accept: a clip now moves the way the page
+  does. The code glides to the new lines, then the highlight sweeps in. Two clips for him are in its `uat.md`.
 - **Foreman run 2026-11-11 (the owner busy, then away from 5:35 pm Denver; announcements A-20261111-1712-5c46 and
   A-20261111-1731-24c9):** **T-58 is complete** (`c08940d`, signed off for the owner by the foreman after its own check,
   GA-19): a PR tour now tells the truth about the diff itself. A file turned into a folder tours instead of failing, an
@@ -80,7 +81,7 @@ here and found via the reference table below.
 - **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
 - **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
-- **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — build; the owner said yes (GA-27); its accept stays the owner's
+- **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — landed `f529b06`, at uat; its accept is the owner's
 - **T-81** (bug) — `repo-tour tour --help` runs a whole model-written tour instead of printing help — intake (filed 2026-12-01)
 - **T-88** (techdebt) — Follow-ups found in the 2026-12-01 run, kept as one ticket — intake, parked for the owner
 
@@ -89,8 +90,8 @@ here and found via the reference table below.
 <!-- Holds: "waiting at <gate> on <keyholder> since <date>, ping sent to
      <channel>" — no session should discover a hold by archaeology (ruling 24). -->
 
-- **T-80** is building under GA-27 (spec_ready and build). Its accept is the owner's. **T-55**, **T-68** and
-  **T-88** are parked for the owner.
+- **T-80** waits at uat on the owner since 2026-12-02 (landed `f529b06` under GA-27). Its accept is his:
+  `.autodev/evidence/T-80/uat.md` holds the two clips. **T-55**, **T-68** and **T-88** are parked for the owner.
 - **T-21** and **T-33** — the owner said "not now" (GA-14, GA-15). **T-19** — parked by the owner (GA-13).
 
 ## Recent past (~15 items / ~30 days)
@@ -98,6 +99,8 @@ here and found via the reference table below.
 <!-- One line per completed item, WITH the why. Newest first. Prune from the
      bottom; the permanent record lives in tickets, events.jsonl, and wiki. -->
 
+- 2026-12-02 **T-80 landed** (`f529b06`, GA-27) — a recorded clip glides between stops the way the live page does;
+  recorded twice it is byte-identical, and an independent checker said land. It waits at uat for the owner.
 - 2026-12-02 **T-73 complete** (`c536e2f`, GA-25) — `repo-tour clip` makes a narrated MP4 of a tour or a range of
   its stops, the proof GIMS can show a buyer; after landing it made a 76 s, 2.6 MB clip of autoSQL's tour (monitor).
 - 2026-12-02 **T-72 complete** (`7f3d841`, `e6bcbed`, GA-25) — Play speaks each stop in Michael's voice; the rerun
