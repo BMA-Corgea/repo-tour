@@ -65,6 +65,7 @@ import { runPrFlow } from './prflow.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
+import { prepareClip, repoOfPage, spoken, findRecorder, runClip, ClipRefusal } from './clip.js';
 import { narrate as narrateStop } from './narrate.js';
 import {
   voiceStops, voiceLine, knownNames, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
@@ -85,6 +86,13 @@ interface Args {
   port: number;
   /** rebuild even when a tour for this exact commit already exists */
   fresh: boolean;
+  /** `clip` only (T-73): the stops, 1-based and inclusive ("3-7"); null is the whole tour */
+  stops: string | null;
+  /** `clip` only: the folder the clip goes in; null is ~/Videos/repo-tour/<repo>-stops-<a>-<b>/ */
+  out: string | null;
+  /** `clip` only: frames a second, and the page's width in CSS px (recorded at 2x) */
+  fps: number;
+  width: number;
   /** `tour` only (T-72): read each stop aloud with the motion kit's narrate; off unless asked for */
   voice: boolean;
   /** which LLM writes the explanations; null uses the stored choice */
@@ -117,7 +125,7 @@ interface Args {
 function parseArgs(argv: string[]): Args {
   const args: Args = {
     command: argv[0] ?? 'help', target: '.', top: 25, write: true, json: false,
-    view: null, maxRows: 750, interpret: true, model: DEFAULT_MODEL, fresh: false, voice: false, port: 7788, state: null, provider: null,
+    view: null, maxRows: 750, interpret: true, model: DEFAULT_MODEL, fresh: false, voice: false, stops: null, out: null, fps: 15, width: 960, port: 7788, state: null, provider: null,
     pr: null, base: null, head: null, noCold: false, planInterpret: false, cachedOnly: false,
   };
   const rest = argv.slice(1);
@@ -132,6 +140,10 @@ function parseArgs(argv: string[]): Args {
     else if (a === '--interpret') { args.planInterpret = true; }
     else if (a === '--cached-only') { args.cachedOnly = true; }
     else if (a === '--fresh') { args.fresh = true; }
+    else if (a === '--stops') { args.stops = rest[++i] ?? ''; }
+    else if (a === '--out') { args.out = rest[++i] ?? ''; }
+    else if (a === '--fps') { args.fps = Number(rest[++i] ?? NaN); }
+    else if (a === '--width') { args.width = Number(rest[++i] ?? NaN); }
     else if (a === '--voice') { args.voice = true; }
     else if (a === '--port') { args.port = Number(rest[++i] ?? 7788); }
     else if (a === '--state') { args.state = rest[++i] ?? null; }
@@ -389,6 +401,93 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (args.command === 'clip') {
+    // T-73: a stretch of a tour as a clip. The tour is a page on disk, a folder holding one, or a saved tour by id.
+    // Every way it cannot start is one line and exit 2, as the command's other refusals are.
+    const t = args.target;
+    if (!t) {
+      console.error('repo-tour clip: name a tour: its page, a folder holding one, or its id');
+      process.exit(2);
+    }
+    let page: string | null = null;
+    let dir: string | null = t === '.' ? process.cwd() : null;
+    if (t !== '.' && fs.existsSync(t)) {
+      const st = fs.statSync(t);
+      if (st.isFile()) page = path.resolve(t);
+      else if (st.isDirectory() && fs.existsSync(path.join(t, 'index.html'))) page = path.resolve(t, 'index.html');
+      else if (st.isDirectory()) dir = path.resolve(t);
+    }
+    const rec = page ? listTours().find((r) => path.resolve(r.page) === page) ?? null : (dir ? newestFor(dir) : findTour(t));
+    if (!page && rec) page = rec.page;
+    if (!page) {
+      console.error(`repo-tour clip: ${dir
+        ? `no tour for ${t === '.' ? 'this directory' : inert(dir)} yet — run: repo-tour tour ${t === '.' ? '.' : inert(t)}`
+        : `no tour matching "${inert(t)}"`}`);
+      process.exit(2);
+    }
+    const repo = rec ? { name: rec.repoName, path: rec.repoPath } : repoOfPage(page);
+    let prep: ReturnType<typeof prepareClip>;
+    let recorder: string;
+    try {
+      recorder = findRecorder();
+      prep = prepareClip({
+        page, stops: args.stops, out: args.out, fps: args.fps, width: args.width, repoName: repo.name, repoPath: repo.path,
+        voiceCache: voiceCacheDir(),
+      });
+    } catch (err) {
+      if (!(err instanceof ClipRefusal)) throw err;
+      console.error(`repo-tour clip: ${err.message}`);
+      process.exit(2);
+    }
+    console.log(`\nrepo-tour clip — ${inert(prep.page)}`);
+    console.log(`  stops              ${prep.from} to ${prep.to} of ${prep.count}, ${spoken(prep.timeline.duration)}`);
+    console.log(`  out                ${inert(prep.out)}`);
+    console.log(`  clip page          ${inert(prep.clipPage)}`);
+    const and = (ns: number[]): string => (ns.length === 1 ? `${ns[0]}` : `${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}`);
+    const whose = (ns: number[], tail: string): string =>
+      (ns.length === 1 ? `stop ${ns[0]}’s voice ${tail.replace('$are', 'is')}` : `the voices of stops ${and(ns)} ${tail.replace('$are', 'are')}`);
+    const damaged = prep.voiceDamaged.map((d) => d.stop);
+    const notes = [
+      prep.voiceLost.length ? whose(prep.voiceLost, `$are not in the voice cache (${inert(prep.voiceCache ?? '')})`) : '',
+      damaged.length ? whose(damaged, 'in the cache $are damaged') : '',
+    ].filter(Boolean).join('; ');
+    const range = prep.timeline.stops.map((s) => s.stop);
+    console.log(`  voice              ${prep.joined
+      ? `${prep.joined.voiced.length} of ${prep.timeline.stops.length} stops voiced`
+        + `${prep.joined.silent.length ? `; silent: ${prep.joined.silent.join(', ')}` : ''}${notes ? `; ${notes}` : ''}`
+      : notes ? `none: ${notes}, so the clip is captions only`
+      : prep.tourVoiced
+        ? `none in this range: ${range.length === 1 ? `stop ${range[0]} has` : `stops ${and(range)} have`} no voice, so the clip is captions only`
+        : 'none: this tour has no voice, so the clip is captions only'}`);
+    for (const d of prep.voiceDamaged) {
+      console.log(`                     stop ${d.stop}’s voice ${inert(d.why)}: delete ${inert(d.folder)}, then rebuild the tour with --voice`);
+    }
+    const frames = Math.ceil(prep.timeline.duration * args.fps - 1e-9) + 1;
+    console.log(`  recording          ${frames} frames at ${args.fps} fps, through the motion kit's clip.mjs; this takes minutes`);
+    const run = await runClip(prep, { fps: args.fps, width: args.width, recorder });
+    if (run.stopped) {
+      // stopped by a signal: the recorder was stopped with it; die by that signal, as with no handler
+      console.error(`repo-tour clip: stopped by ${run.stopped}; the recording was stopped with it`);
+      process.kill(process.pid, run.stopped);
+      return;
+    }
+    if (run.code === 0 && run.recorded) {
+      const r = run.recorded;
+      console.log(`  clip               ${inert(r.clip)}`);
+      console.log(`  contact sheet      ${inert(r.sheet)}`);
+      console.log(`  check              ${inert(r.check)}`);
+      console.log(`  recorded           ${r.frames ?? '?'} frames, ${inert(r.size ?? '?')}, ${r.videoS === null ? '?' : spoken(r.videoS)}; `
+        + `decoded ${inert(r.decode ?? '?')}, in ${spoken(run.seconds)}\n`);
+      return;
+    }
+    const failed = run.code === 1;
+    console.error(`repo-tour clip: ${failed
+      ? 'the recording failed its check; the motion kit\'s clip.mjs said:'
+      : `the recorder could not run${run.code === null ? ' (it was stopped)' : ''}; the motion kit's clip.mjs said:`}`);
+    for (const l of run.said) console.error(`  ${l}`);
+    process.exit(failed ? 1 : 2);
+  }
+
   if (args.command !== 'digest' && args.command !== 'tour' && args.command !== 'inspect' && args.command !== 'plan') {
     console.log('usage: repo-tour digest <path> [--top N] [--view FILE] [--max-rows N] [--no-write] [--json]');
     console.log('       repo-tour tour <path> [--view FILE] [--no-write]        the repo page + a tour of the code');
@@ -399,6 +498,8 @@ async function main(): Promise<void> {
     console.log('       repo-tour providers                                     which LLMs can write explanations here');
     console.log('       repo-tour list                                          every tour you have made');
     console.log('       repo-tour open [id]                                     print the path of a saved tour');
+    console.log('       repo-tour clip <tour> [--stops A-B] [--out DIR]         a stretch of the tour as an MP4, with its voice');
+    console.log('              [--fps N] [--width PX]                           (default: every stop, 15 fps, 960 px wide)');
     console.log('       repo-tour library                                       rebuild and print the index of all tours');
     process.exit(args.command === 'help' ? 0 : 1);
   }
