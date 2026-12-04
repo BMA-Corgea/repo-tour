@@ -348,3 +348,78 @@ describe('repo-tour tour --voice: where the spellings go', () => {
     expect(snapshot(repo)).toEqual(before);
   }, 90_000);
 });
+
+describe('found in review (evidence/T-90/review.md)', () => {
+  it('F1: a longer name listed with a full set of spellings still lets its inner name be heard as before', async () => {
+    // "picks pyrunner" is the longest name at its place, so the kit reads it whole there: "pix pyrunner" has to be
+    // one of its spellings, or a stop that spoke goes silent once the longer name has its own list
+    const known = knownNames({ toured: ['picks/pyrunner.py'], all: ['picks/pyrunner.py'], symbols: [] });
+    const cache = fresh('cache');
+    fs.mkdirSync(path.join(cache, 'names'));
+    const own = ['picks pirunner', 'pics pyrunner', 'pics pirunner', 'picks pie runner', 'pics pie runner', 'pikes pyrunner'];
+    fs.writeFileSync(spellingsPath(cache, 'pickspyrunner'), JSON.stringify({ name: 'picks pyrunner', spellings: own }));
+    fs.writeFileSync(spellingsPath(cache, 'picks'),
+      JSON.stringify({ name: 'picks', spellings: ['pix', 'pics', 'pyx', 'pikes', 'pecks', 'pucks'] }));
+    const { r, sent } = await voiceOne(['The picks folder holds picks/pyrunner.'], { picks: 'pix' }, known, cache);
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.names!['picks pyrunner']).toContain('pix pyrunner');
+    // made for the script, not kept: the file holds what it held
+    expect(JSON.parse(fs.readFileSync(spellingsPath(cache, 'pickspyrunner'), 'utf8')).spellings).toEqual(own);
+  });
+
+  it('F2: a rewording kept before git was a name, which drops "git", is still used: no model, the stop speaks', async () => {
+    const cache = fresh('cache');
+    const caption = 'The git head of the tour is unsayable here.';
+    const reword: Reworder = async (asks) => asks.map(() => [{ caption: 'The head of the tour is sayable here.', said: 'The head of the tour is sayable here.' }]);
+    // as a run before T-90 kept it: checked with names that did not hold git
+    const before = await voiceStops([[caption]], { cacheDir: cache, narrate: FAKE, names: new Set(['picks']), reword });
+    expect(before.stops[0]).not.toBeNull();
+    const known = knownNames({ toured: ['picks/a.py'], all: [], symbols: [] });
+    expect(known.has('git')).toBe(true);
+    let asked = 0;
+    const after = await voiceStops([[caption]], {
+      cacheDir: cache, narrate: FAKE, names: known, reword: async (asks) => { asked += asks.length; return reword(asks); },
+    });
+    expect(after.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(after.fromCache).toBe(1);
+    expect(asked).toBe(0);
+  });
+
+  it('F4: a spelling with a word the key does not need ("get a" for git) is not taken', () => {
+    for (const [name, sp] of [['git', 'get a'], ['git', 'get to'], ['picks', 'picks so'], ['auto SQL', 'auto a sequel']]) {
+      expect(spellingFits(name!, sp!), `${name} / ${sp}`).toBe(false);
+    }
+    // each word carries part of the name's key: still taken
+    for (const [name, sp] of [['picks pyrunner', 'pix pirunner'], ['codetour', 'code to our'], ['pyrunner', 'pie runner']]) {
+      expect(spellingFits(name!, sp!), `${name} / ${sp}`).toBe(true);
+    }
+    // the known limit: a split that keeps every code ("pick us") still passes; review.md names it
+    expect(spellingFits('picks', 'pick us')).toBe(true);
+  });
+
+  it('F7: one beat said in two stops, failing only on its name in one: that stop is voiced again with its list', async () => {
+    // "crowded" is heard "crowd it" only in a stop of more than one beat, so the same words fail on a plain word
+    // in the second stop; that must not stop the first from being voiced with "pix" listed
+    const known = knownNames({ toured: ['picks/a.py'], all: ['picks/a.py'], symbols: [] });
+    const log = path.join(fresh('log'), 'calls');
+    const r = await voiceStops([['The picks are crowded.'], ['Next.', 'The picks are crowded.']], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known,
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ picks: 'pix' }) },
+    });
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(r.stops[1]).toBeNull();
+  });
+
+  it('F9: learning keeps the spellings another tour kept, though this tour leaves one out as its own name', async () => {
+    const cache = fresh('cache');
+    fs.mkdirSync(path.join(cache, 'names'));
+    fs.writeFileSync(spellingsPath(cache, 'picks'), JSON.stringify({ name: 'picks', spellings: ['pix', 'pics'] }));
+    // this tour has a "pics" folder, so "pics" is not a spelling of picks here
+    const known = knownNames({ toured: ['picks/a.py'], all: ['picks/a.py', 'pics/b.png'], symbols: [] });
+    const { r, sent } = await voiceOne(['The picks folder holds the records.'], { picks: 'pyx' }, known, cache);
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(sent.at(-1)!.names).toEqual({ picks: ['pix', 'pyx'] });
+    expect(JSON.parse(fs.readFileSync(spellingsPath(cache, 'picks'), 'utf8')).spellings).toEqual(['pix', 'pics', 'pyx']);
+  });
+});

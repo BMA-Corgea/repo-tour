@@ -241,7 +241,9 @@ export function voiceRecord(v: VoiceResult): VoiceRecord {
 /**
  * A saved tour is reused as it is unless a voice was asked for and it has none. One saved with silent stops before
  * names lists (no `names` mark) is not reused either: it is rebuilt once, so a stop that went silent on a code name
- * gets its list. Its voiced stops come from the voice cache, and nothing the model wrote is asked for again.
+ * gets its list. Its stop texts come from the interpret cache, its voiced stops from the voice cache and its kept
+ * rewordings from the reword cache; the model is asked only to reword a beat that fails again (a rewording that
+ * failed is not kept, so it may be asked for once more).
  */
 export function savedTourServes(record: { voice?: VoiceRecord }, wantVoice: boolean): boolean {
   if (!wantVoice) return true;
@@ -605,9 +607,11 @@ export function knownNames(from: { toured: Iterable<string>; all: Iterable<strin
   for (const y of from.symbols) if (/[^a-z]/.test(y)) add(y);
   // every tour is of a git repository, pinned to a commit, and says so ("the git head"): git is a name in all of them
   // (T-90; the ear writes it "get")
-  out.add('git');
+  out.add(GIT);
   return out;
 }
+
+const GIT = 'git';
 
 /** Words that may be put before a name without changing which thing it names. */
 const ARTICLES = new Set(['a', 'an', 'the']);
@@ -833,14 +837,27 @@ function rewordFile(cacheDir: string, caption: string): string {
   return path.join(cacheDir, 'reword', `${h}.json`);
 }
 
+/**
+ * A kept rewording, checked again against the tour's names. `git` became a name with T-90; a rewording kept before
+ * then was checked without it, so it is checked without it here too (one kept since then kept git, so it passes
+ * either way). Otherwise a stop said right last run would be asked for again, or go silent with no model.
+ */
 function savedReword(cacheDir: string, caption: string, known: ReadonlySet<string>): Reword | null {
   try {
     const doc = JSON.parse(fs.readFileSync(rewordFile(cacheDir, caption), 'utf8')) as { original?: unknown };
     if (doc.original !== caption) return null;
-    return acceptReword(caption, doc, known);
+    return acceptReword(caption, doc, namesBeforeGit(known));
   } catch {
     return null;
   }
+}
+
+const beforeGit = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>();
+function namesBeforeGit(known: ReadonlySet<string>): ReadonlySet<string> {
+  if (!known.has(GIT)) return known;
+  let s = beforeGit.get(known);
+  if (!s) { const t = new Set(known); t.delete(GIT); s = t; beforeGit.set(known, s); }
+  return s;
 }
 
 function saveReword(cacheDir: string, caption: string, r: Reword): void {
@@ -865,8 +882,8 @@ function saveReword(cacheDir: string, caption: string, r: Reword): void {
  * to the reword step, as before. Spellings are kept beside the voice cache, one file per name, never in the toured
  * repository, and each stop's script carries the list for the names it says that have one.
  *
- * The known limit: soundKey compares consonants and the first vowel only, so "packs" would pass for "picks" were the
- * ear to write it there. Every spelling a voice used is in its timings.json (the kit writes `spellings`).
+ * The known limit: soundKey compares consonants, and a vowel only when it is the first letter, so "packs" would pass
+ * for "picks" were the ear to write it there. Every spelling a voice used is in its timings.json (the kit writes `spellings`).
  */
 
 const VOWEL = new Set(['a', 'e', 'i', 'o', 'u']);
@@ -949,7 +966,11 @@ export function spellingFits(name: string, spelling: string, known: ReadonlySet<
   if (!n || !sp || n === sp) return false;
   if (squashesOf(known).has(sp)) return false;
   const k = soundKey(name);
-  return k.length >= 2 && k === soundKey(spelling);
+  if (k.length < 2 || k !== soundKey(spelling)) return false;
+  // a word the key does not need is a word the ear added ("get a" for git): listed, it would let a take with an
+  // extra word pass, so the beat is reworded instead
+  const words = lowerWords(spelling);
+  return words.length < 2 || words.every((_, i) => soundKey(words.filter((__, j) => j !== i).join('')) !== k);
 }
 
 /**
@@ -1023,14 +1044,26 @@ class Spellings {
     if (!spellingFits(name, spelling, this.known)) return false;
     const list = this.of(name);
     if (list.some((sp) => squash(sp) === squash(spelling))) return true;
-    if (list.length >= SPELLINGS_PER_NAME) return false;
+    // the file is shared by every tour this cache voices: what it holds is kept, though this tour leaves out a
+    // spelling that is one of its own names
+    const kept = this.kept(name);
+    if (kept.length >= SPELLINGS_PER_NAME) return false;
     list.push(spelling);
     try {
       const f = spellingsFile(this.cacheDir, name);
       ensureSafeDir(this.cacheDir, path.dirname(f));
-      writeFileSafely(path.dirname(f), path.basename(f), JSON.stringify({ name, spellings: list }, null, 1) + '\n');
+      writeFileSafely(path.dirname(f), path.basename(f), JSON.stringify({ name, spellings: [...kept, spelling] }, null, 1) + '\n');
     } catch { /* not kept for next time (or a link where it would go): still used this run */ }
     return true;
+  }
+
+  /** What the file holds for a name: each spelling that sounds like it, for any tour. */
+  private kept(name: string): string[] {
+    try {
+      const doc = JSON.parse(fs.readFileSync(spellingsFile(this.cacheDir, name), 'utf8')) as { name?: unknown; spellings?: unknown };
+      if (typeof doc.name !== 'string' || squash(doc.name) !== squash(name) || !Array.isArray(doc.spellings)) return [];
+      return doc.spellings.filter((sp): sp is string => typeof sp === 'string' && spellingFits(name, sp)).slice(0, SPELLINGS_PER_NAME);
+    } catch { return []; }
   }
 }
 
@@ -1057,16 +1090,51 @@ function nameSpans(beat: SaidBeat, known: ReadonlySet<string>): { name: string; 
   return out;
 }
 
-/** The names list for a script's beats: each name a beat says that the ear is known to spell another way. */
+/** Most spellings a longer name is given from the names inside it. */
+const INNER_SPELLINGS = 32;
+
+/**
+ * The names list for a script's beats: each name a beat says that the ear is known to spell another way.
+ *
+ * The kit gives a word to the longest listed name that starts there. So once "picks pyrunner" is listed, "pix" for
+ * "picks" no longer counts inside it. A longer name is therefore also given every way its inner listed names let
+ * it be heard ("pix pyrunner"), as the kit read it before the longer name was listed: a list that grows never
+ * refuses what it took before, and a stop that spoke goes on speaking. These are made for the script, not kept.
+ */
 function listFor(beats: SaidBeat[], spellings: Spellings, known: ReadonlySet<string>): NamesList | undefined {
   const entries: [string, string[]][] = [];
   for (const b of beats) {
-    for (const s of nameSpans(b, known)) {
-      const sp = spellings.of(s.name);
-      if (sp.length) entries.push([s.name, sp]);
+    const spans = nameSpans(b, known).map((s) => ({ ...s, spellings: spellings.of(s.name) }));
+    const listed = spans.filter((s) => s.spellings.length);
+    for (const s of listed) {
+      const inner = listed.filter((t) => t !== s && s.from <= t.from && t.to <= s.to && t.to - t.from < s.to - s.from);
+      if (s.spellings.length) entries.push([s.name, [...s.spellings, ...innerSpellings(s, inner)]]);
     }
   }
   return namesList(entries);
+}
+
+/** The ways a name is heard through the listed names inside it, read as the kit reads them (longest first). */
+function innerSpellings(
+  outer: { name: string; from: number },
+  inner: { from: number; to: number; spellings: string[] }[],
+): string[] {
+  if (!inner.length) return [];
+  const words = saidWords(outer.name);
+  const parts: string[][] = [];
+  for (let at = 0; at < words.length;) {
+    const here = inner.filter((t) => t.from - outer.from === at).sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
+    if (here) {
+      parts.push([words.slice(at, here.to - outer.from).join(' '), ...here.spellings]);
+      at = here.to - outer.from;
+    } else {
+      parts.push([words[at]!]);
+      at++;
+    }
+  }
+  let out: string[] = [''];
+  for (const p of parts) out = out.flatMap((o) => p.map((w) => (o ? `${o} ${w}` : w))).slice(0, INNER_SPELLINGS + 1);
+  return out.filter((o) => squash(o) !== squash(outer.name)).slice(0, INNER_SPELLINGS);
 }
 
 /**
@@ -1273,8 +1341,9 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   const env = opts.env ?? {};
   const known = opts.names ?? new Set<string>();
   const spellings = new Spellings(opts.cacheDir, known);
-  /** what is said in beats whose last failure was only names the ear spells another way, each now listed */
+  /** stop and what is said, for beats whose last failure there was only names the ear spells another way, now listed */
   const explained = new Set<string>();
+  const explainedId = (i: number, said: string): string => `${i}\n${said}`;
 
   // each beat's caption and spoken form: a rewording kept from before, else the caption and speakable()
   const chosen = new Map<string, Reword>();                         // caption beat -> rewording, this run
@@ -1350,8 +1419,8 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
           tried.set(orig, list);
           // what the ear wrote over a name is a spelling of it, when it sounds like the name
           const beat = { captions: [j.stopCaptions[k]![n - 1] ?? orig, orig], said };
-          if (heard && learnSpellings(beat, heard, spellings, known)) explained.add(said);
-          else explained.delete(said);
+          if (heard && learnSpellings(beat, heard, spellings, known)) explained.add(explainedId(i, said));
+          else explained.delete(explainedId(i, said));
         });
       }
     }
@@ -1372,7 +1441,7 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
       const reworded = f.beats.every((n) => chosen.has(beats[n - 1]!));
       const ready = reworded || f.beats.every((n) => {
         const orig = beats[n - 1];
-        return orig !== undefined && (chosen.has(orig) || explained.has(planOf(orig).said));
+        return orig !== undefined && (chosen.has(orig) || explained.has(explainedId(i, planOf(orig).said)));
       });
       const job = ready ? jobOf(beats) : null;
       if (!job || (!reworded && job.key === failedKey.get(i))) continue;
