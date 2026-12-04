@@ -26,6 +26,7 @@ import { askPanelScript, askPanelHtml, ASK_CSS } from './askpanel.js';
 import { SOURCE_BUDGET } from './ask.js';
 import { chatKey } from './chat.js';
 import { notesKey } from './notes.js';
+import { embedJson } from './embed.js';
 
 export interface RepoViewOptions {
   steps: Array<CodeStep & { interpreted?: boolean }>;
@@ -65,10 +66,6 @@ interface EmbeddedFile {
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-function embedJson(value: unknown): string {
-  return (JSON.stringify(value) ?? 'null').replace(/</g, '\\u003c');
 }
 
 /**
