@@ -14,8 +14,16 @@
 // exit 2: FAKE_NARRATE_CANNOT is set ("no voice lab"); a bad --kbps; two scripts into one out folder; or, with
 //         FAKE_NARRATE_DIE_AFTER=n, after n scripts of a batch are written (a run that dies part way); or, with
 //         FAKE_NARRATE_DIE_ON_CALL=n and FAKE_NARRATE_LOG, on the n-th call, before any script.
+// T-90, the kit's names list (app-template fd33c1f): a JSON script may carry "names": {name: [spellings]}. A listed
+// name may be heard as one of its spellings at its own place in the beat, and nowhere else (the kit's check()). A
+// beat that passed on a spelling has "spellings": {take: [{name, as}]} in timings.json, and timings.json carries the
+// list as written. A bad list exits 2 before any script is voiced, as the kit's compile_names does: not an object,
+// a name with no words, two names that squash to one, spellings not a list or empty, a spelling with no words.
+// FAKE_NARRATE_EAR (JSON {"words said": "words heard"}, off by default) makes the ear write those words, matched
+// whole and in any case, for every beat of every script: "picks" heard "pix". A beat heard as other words fails.
 // Paths are resolved through links, as the kit's Path.resolve() does, so stderr names a script by its real path.
-// Each call appends one JSON line {argv, scripts} to FAKE_NARRATE_LOG when that is set, so a test can count calls.
+// Each call appends one JSON line {argv, scripts, docs} to FAKE_NARRATE_LOG when that is set, so a test can count
+// calls and read each script as it reached narrate.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +51,8 @@ if (batch) {
   pairs = [[fs.realpathSync(path.resolve(args[0])), path.resolve(args[1])]];
 }
 if (process.env.FAKE_NARRATE_LOG) {
-  fs.appendFileSync(process.env.FAKE_NARRATE_LOG, JSON.stringify({ argv: process.argv.slice(2), kbps, scripts: pairs.map((p) => p[0]) }) + '\n');
+  const docs = pairs.map(([s]) => { try { return JSON.parse(fs.readFileSync(s, 'utf8')); } catch { return null; } });
+  fs.appendFileSync(process.env.FAKE_NARRATE_LOG, JSON.stringify({ argv: process.argv.slice(2), kbps, scripts: pairs.map((p) => p[0]), docs }) + '\n');
 }
 if (process.env.FAKE_NARRATE_CANNOT) die(2, 'no voice lab venv at /nowhere (set VOICE_LAB)');
 if (process.env.FAKE_NARRATE_DIE_ON_CALL && process.env.FAKE_NARRATE_LOG
@@ -55,6 +64,77 @@ const outs = pairs.map((p) => p[1]);
 if (new Set(outs).size !== outs.length) die(2, 'two scripts write into one out folder');
 const scripts = pairs.map(([s]) => JSON.parse(fs.readFileSync(s, 'utf8')));   // every script read first
 
+// ── the kit's word check, names and all (narrate.py words(), compile_names, _segments, check), digits as written ──
+const words = (t) => t.toLowerCase().replace(/\u2019/g, "'").replace(/-/g, ' ').replace(/[^a-z0-9' ]/g, ' ')
+  .split(/\s+/).map((w) => w.replace(/^'+|'+$/g, '')).filter(Boolean);
+const sq = (t) => words(t).map((w) => w.replace(/'/g, '')).filter(Boolean);
+function compileNames(names) {
+  if (typeof names !== 'object' || names === null || Array.isArray(names)) throw new Error('want an object {"name": ["spelling", ...]}');
+  const out = [], seen = new Map();
+  for (const [name, spells] of Object.entries(names)) {
+    const key = sq(name).join('');
+    if (!key) throw new Error(`the name ${JSON.stringify(name)} has no words in it`);
+    if (seen.has(key)) throw new Error(`${JSON.stringify(seen.get(key))} and ${JSON.stringify(name)} are one name`);
+    seen.set(key, name);
+    if (!Array.isArray(spells)) throw new Error(`${JSON.stringify(name)}: want a list of spellings`);
+    if (!spells.length) throw new Error(`${JSON.stringify(name)}: an empty list`);
+    const alts = [];
+    for (const sp of spells) {
+      if (typeof sp !== 'string') throw new Error(`${JSON.stringify(name)}: the spelling ${JSON.stringify(sp)} is not a string`);
+      const s = sq(sp).join('');
+      if (!s) throw new Error(`${JSON.stringify(name)}: the spelling ${JSON.stringify(sp)} has no words in it`);
+      if (s !== key && !alts.some((a) => a[1] === s)) alts.push([sp, s]);
+    }
+    out.push([name, key, alts]);
+  }
+  return out;
+}
+function segments(ew, names) {
+  const segs = [];
+  for (let i = 0; i < ew.length;) {
+    let hit = null;
+    for (const nm of names) {
+      let acc = '';
+      for (let j = i; j < ew.length; j++) {
+        acc += ew[j];
+        if (acc.length >= nm[1].length) {
+          if (acc === nm[1] && (!hit || nm[1].length > hit[0][1].length)) hit = [nm, j + 1];
+          break;
+        }
+      }
+    }
+    if (hit) { segs.push(['name', hit[0]]); i = hit[1]; } else { segs.push(['word', ew[i]]); i++; }
+  }
+  return segs;
+}
+function check(expected, heard, names) {
+  const hs = sq(heard).join('');
+  if (!names) return { ok: sq(expected).join('') === hs, used: [] };
+  let reach = new Map([[0, []]]);
+  for (const [kind, v] of segments(sq(expected), names)) {
+    const alts = kind === 'word' ? [[null, v]] : [[null, v[1]], ...v[2]];
+    const nxt = new Map();
+    for (const [pos, used] of reach) {
+      for (const [sp, s] of alts) {
+        if (!hs.startsWith(s, pos)) continue;
+        const u = sp === null ? used : [...used, { name: v[0], as: sp }];
+        const to = pos + s.length;
+        if (!nxt.has(to) || u.length < nxt.get(to).length) nxt.set(to, u);
+      }
+    }
+    reach = nxt;
+    if (!reach.size) return { ok: false, used: [] };
+  }
+  return reach.has(hs.length) ? { ok: true, used: reach.get(hs.length) } : { ok: false, used: [] };
+}
+const compiled = scripts.map((sc, i) => {
+  if (!('names' in sc)) return null;
+  try { return compileNames(sc.names); } catch (e) { return die(2, `${pairs[i][0]}: names: ${e.message}`); }
+});
+const ear = Object.entries(process.env.FAKE_NARRATE_EAR ? JSON.parse(process.env.FAKE_NARRATE_EAR) : {});
+const escape = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const byEar = (b) => ear.reduce((t, [w, h]) => t.replace(new RegExp(`(?<![A-Za-z0-9])${escape(w)}(?![A-Za-z0-9])`, 'gi'), h), b);
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dieAfter = process.env.FAKE_NARRATE_DIE_AFTER ? Number(process.env.FAKE_NARRATE_DIE_AFTER) : Infinity;
 const failed = [];
@@ -62,10 +142,13 @@ pairs.forEach(([scriptPath, out], i) => {
   if (i >= dieAfter) die(2, 'ffmpeg failed (a stand-in for a run that dies part way)');
   const script = scripts[i];
   fs.mkdirSync(out, { recursive: true });
-  const fails = (b) => /unsayable/i.test(b) || (/crowded/i.test(b) && script.beats.length > 1);
+  const names = compiled[i];
+  const trigger = (b) => /unsayable/i.test(b) || (/crowded/i.test(b) && script.beats.length > 1);
+  const heard = (b) => byEar(trigger(b) ? b.replace(/unsayable/gi, 'un say bull').replace(/crowded/gi, 'crowd it') : b);
+  const checked = script.beats.map((b) => check(b, heard(b), names));
+  const fails = (b) => !checked[script.beats.indexOf(b)].ok;
   const bad = script.beats.map((b, j) => (fails(b) ? j + 1 : 0)).filter(Boolean);
   if (bad.length) {
-    const heard = (b) => (fails(b) ? b.replace(/unsayable/gi, 'un say bull').replace(/crowded/gi, 'crowd it') : b);
     fs.writeFileSync(path.join(out, 'narrate-failed.json'),
       JSON.stringify(script.beats.map((b, j) => ({ n: j + 1, text: b, heard: heard(b), tries: bad.includes(j + 1) ? 5 : 1 }))));
     for (const n of quiet ? [] : bad) {
@@ -79,7 +162,9 @@ pairs.forEach(([scriptPath, out], i) => {
   let t = 0.3;
   const beats = script.beats.map((text, j) => {
     const len = Math.max(0.5, text.split(/\s+/).length * 0.25);
-    const b = { n: j + 1, text, start: +t.toFixed(3), end: +(t + len).toFixed(3), words: [], heard: text };
+    const used = checked[j].used;
+    const b = { n: j + 1, text, start: +t.toFixed(3), end: +(t + len).toFixed(3), words: [], heard: heard(text),
+      ...(used.length ? { spellings: { take: used } } : {}) };
     t += len + 0.45;
     return b;
   });
@@ -95,6 +180,7 @@ pairs.forEach(([scriptPath, out], i) => {
   const timings = {
     version: 1, voice: script.voice, speed: script.speed, duration, audio: 'narration.mp3', master: 'narration.wav',
     beats, check: { every_beat_matches: true },
+    ...(names ? { names: script.names } : {}),
   };
   fs.writeFileSync(path.join(out, 'timings.json'), JSON.stringify(timings, null, 1));
   fs.writeFileSync(path.join(out, 'narration.js'), `window.MK_NARRATION = ${JSON.stringify(timings)};\n`);
