@@ -422,4 +422,25 @@ describe('found in review (evidence/T-90/review.md)', () => {
     expect(sent.at(-1)!.names).toEqual({ picks: ['pix', 'pyx'] });
     expect(JSON.parse(fs.readFileSync(spellingsPath(cache, 'picks'), 'utf8')).spellings).toEqual(['pix', 'pics', 'pyx']);
   });
+
+  it('voicing: a beat that failed only on a listed name is not reworded when another beat of its stop is', async () => {
+    // the self tour on 8144de7: "git" heard "get" was learned, but the stop also failed on a plain word, and the
+    // model was asked for both beats, so the voice said "G, I, T" and the list was never used
+    const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
+    const asked: string[] = [];
+    const reword: Reworder = async (asks) => {
+      asked.push(...asks.map((a) => a.caption));
+      return asks.map((a) => [{ caption: a.caption.replace('rows', 'lines'), said: a.caption.replace('rows', 'lines') }]);
+    };
+    const log = path.join(fresh('log'), 'calls');
+    const r = await voiceStops([['The picks folder holds the records.', 'The rows are read in order.']], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known, reword,
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ picks: 'pix', rows: 'rose' }) },
+    });
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(asked).toEqual(['The rows are read in order.']);
+    const last = scriptsSent(log).at(-1)!;
+    expect(last.beats).toEqual(['The picks folder holds the records.', 'The lines are read in order.']);
+    expect(last.names).toEqual({ picks: ['pix'] });
+  });
 });

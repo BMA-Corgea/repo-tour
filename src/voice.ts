@@ -1460,9 +1460,16 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
     const asks: RewordAsk[] = [];
     const askOf = new Map<string, number>();
     for (const [i, f] of rejected) {
+      // a beat that failed only on names now listed is not reworded while its stop has that list still to try: the
+      // voice says the name as written. Once the list was tried and the stop failed the same way, it is reworded.
+      const listToTry = f.beats.some((n) => {
+        const orig = beatsPerStop[i]![n - 1];
+        return orig !== undefined && explained.has(explainedId(i, planOf(orig).said));
+      }) && ((j) => j !== null && j.key !== failedKey.get(i))(jobOf(beatsPerStop[i]!));
       for (const n of f.beats) {
         const orig = beatsPerStop[i]![n - 1];
         if (orig === undefined || askOf.has(orig) || chosen.has(orig)) continue;
+        if (listToTry && explained.has(explainedId(i, planOf(orig).said))) continue;
         askOf.set(orig, asks.length);
         const names = namesIn(orig, known);
         asks.push({ caption: orig, ...(names.length ? { names } : {}), tried: tried.get(orig) ?? [] });
