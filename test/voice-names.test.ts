@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   voiceStops, knownNames, soundKey, spellingFits, namesList, voiceRecord, savedTourServes, type Reworder, type VoiceResult,
+  REWORD_ROUNDS, type Reword,
 } from '../src/voice.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -459,24 +460,52 @@ describe('found in review (evidence/T-90/review.md)', () => {
     expect(scriptsSent(log).at(-1)!.names).toEqual({ git: ['geet', 'get'] });
   });
 
-  it('voicing: a list that does not help is reworded in the next round, so the stop is not lost (review 2, R1)', async () => {
-    // the git beat is held back once while the rows beat is reworded; the retry with the list fails on "geet", and
-    // the ear keeps changing, so the list can never pass: the git beat is reworded next round and the stop speaks
+  // review 2, R8 and R9: the git beat's list can never pass (the ear writes git a new way that fits its key on every
+  // call), and the model's rewording of it passes only on its 4th try, as 8144de7 asked it 4 times
+  const restless = ['get', 'geet', 'gitt', 'jit', 'jet', 'jitt', 'gyt', 'jyt', 'gytt', 'jett', 'gett', 'geett']
+    .map((g) => ({ git: g, rows: 'rose', top: 'tap' }));
+  const GIT_BEAT = 'It keeps the git head of the repository.';
+  const ROWS_BEAT = 'The rows are read in order.';
+  const gitTakes = (passOn: number) => {
+    let n = 0;
+    return (): Reword => (++n >= passOn
+      ? { caption: GIT_BEAT, said: 'It keeps the G I T head of the repository.' }
+      : { caption: 'It keeps the git top of the repository.', said: 'It keeps the G I T top of the repository.' });
+  };
+
+  it('voicing: a held name beat is asked the next round, and its stop gets one round more, so it loses no try (review 2, R8)', async () => {
     const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
-    const asked: string[] = [];
-    const reword: Reworder = async (asks) => {
-      asked.push(...asks.map((a) => a.caption));
-      return asks.map((a) => [{ caption: a.caption.replace('rows', 'lines'), said: a.caption.replace('rows', 'lines').replace('git', 'G I T') }]);
-    };
-    // each retry hears git a new way that fits its key, so the list keeps changing and would be held for ever
-    const ears = ['get', 'get', 'geet', 'gitt', 'jit', 'jet', 'jitt', 'gyt'].map((g) => ({ git: g, rows: 'rose' }));
-    const r = await voiceStops([['It keeps the git head of the repository.', 'The rows are read in order.']], {
-      cacheDir: fresh('cache'), narrate: FAKE, names: known, reword,
-      env: { FAKE_NARRATE_LOG: path.join(fresh('log'), 'calls'), FAKE_NARRATE_EARS: JSON.stringify(ears) },
+    const byRound: string[][] = [];
+    const gitTake = gitTakes(4);
+    const reword: Reworder = async (asks) => asks.map((a) => {
+      byRound.at(-1)!.push(a.caption);
+      return a.caption === ROWS_BEAT ? [{ caption: 'The lines are read in order.', said: 'The lines are read in order.' }] : [gitTake()];
+    });
+    const r = await voiceStops([[GIT_BEAT, ROWS_BEAT]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known, reword, onRewording: () => { byRound.push([]); },
+      env: { FAKE_NARRATE_LOG: path.join(fresh('log'), 'calls'), FAKE_NARRATE_EARS: JSON.stringify(restless) },
     });
     expect(r.stops[0], 'the stop is captions only').not.toBeNull();
-    expect(asked[0]).toBe('The rows are read in order.');
-    expect(asked).toContain('It keeps the git head of the repository.');
+    expect(byRound).toEqual([[ROWS_BEAT], [GIT_BEAT], [GIT_BEAT], [GIT_BEAT], [GIT_BEAT]]);   // held in round 1 only
+  });
+
+  it('voicing: the round more is only for a held stop; another stop is asked no more than before (review 2, R8)', async () => {
+    const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
+    const asked: string[] = [];
+    const gitTake = gitTakes(4);
+    const reword: Reworder = async (asks) => asks.map((a) => {
+      asked.push(a.caption);
+      if (a.caption === ROWS_BEAT) return [{ caption: 'The lines are read in order.', said: 'The lines are read in order.' }];
+      return a.caption === GIT_BEAT ? [gitTake()] : [];
+    });
+    const plain = 'The unsayable word stays.';
+    const r = await voiceStops([[GIT_BEAT, ROWS_BEAT], [plain]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known, reword,
+      env: { FAKE_NARRATE_LOG: path.join(fresh('log'), 'calls'), FAKE_NARRATE_EARS: JSON.stringify(restless) },
+    });
+    expect(r.stops[0], 'the held stop is captions only').not.toBeNull();
+    expect(r.stops[1]).toBeNull();
+    expect(asked.filter((c) => c === plain)).toHaveLength(REWORD_ROUNDS);
   });
 
   it('a longer name gets its inner name\'s spellings when another beat of the stop says the inner name (review 2, R2)', async () => {

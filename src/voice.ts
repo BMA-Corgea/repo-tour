@@ -1329,7 +1329,8 @@ async function runBatch(
  *      on past them, so the rest keep their voice.
  *   2  it could not run, or stopped part way: what it finished is kept, the rest are not voiced, and why is said.
  *
- * A stop the check rejected has its failed beats reworded (`opts.reword`, up to REWORD_ROUNDS rounds): each round
+ * A stop the check rejected has its failed beats reworded (`opts.reword`, up to REWORD_ROUNDS rounds, one more for a
+ * stop whose name beat was held back once to try its names list): each round
  * asks for a few ways to say each failed beat, has the kit check every candidate alone (one batch), and voices the
  * stop again once each of its failed beats has one that was heard right. Takes are cached by the kit, so a beat
  * already heard right costs nothing the second time. A stop still rejected after the last round is captions only.
@@ -1471,20 +1472,23 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   await voice(todo);
   if (!r.cannot) await voiceAgain();
 
-  for (let round = 1; round <= REWORD_ROUNDS && opts.reword && rejected.size && !r.cannot; round++) {
+  // a stop whose name beat was held back gets one round more, for that stop only, so the hold costs it no model round
+  const lastRound = (): number => REWORD_ROUNDS + (heldOnce.size ? 1 : 0);
+  for (let round = 1; round <= lastRound() && opts.reword && rejected.size && !r.cannot; round++) {
     // the beats to reword: each failed beat of a rejected stop, once
     const asks: RewordAsk[] = [];
     const askOf = new Map<string, number>();
     let held = false;
     for (const [i, f] of rejected) {
-      // A beat that failed only on names now listed is held back from rewording once for its stop, in any round but
-      // the last, while the stop has that list still to try: the voice then says the name as written. Held once, it
-      // is reworded in the next round like any failed beat, so a list that does not help costs one round at most.
+      if (round > REWORD_ROUNDS && !heldOnce.has(i)) continue;           // the round more is only the held stops'
+      // A beat that failed only on names now listed is held back from rewording once for its stop, while the stop has
+      // that list still to try: the voice then says the name as written. Held once, it is reworded in the next round
+      // like any failed beat, and its stop gets one round more at the end, so the hold costs it no model round.
       const isExplained = (n: number): boolean => {
         const orig = beatsPerStop[i]![n - 1];
         return orig !== undefined && explained.has(explainedId(i, planOf(orig).said));
       };
-      const hold = round < REWORD_ROUNDS && !heldOnce.has(i) && f.beats.some(isExplained)
+      const hold = !heldOnce.has(i) && f.beats.some(isExplained)
         && ((j) => j !== null && j.key !== failedKey.get(i))(jobOf(beatsPerStop[i]!));
       if (hold) { heldOnce.add(i); held = true; }
       for (const n of f.beats) {
