@@ -68,7 +68,7 @@ import { inert, inertLines } from './inert.js';
 import { prepareClip, repoOfPage, spoken, findRecorder, runClip, ClipRefusal } from './clip.js';
 import { narrate as narrateStop } from './narrate.js';
 import {
-  voiceStops, voiceLine, knownNames, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
+  voiceStops, voiceLine, knownNames, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, voiceRecord, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
   type VoiceResult, type BesideFile, type PageVoice,
 } from './voice.js';
 import { playTimeline } from './tourplay.js';
@@ -790,7 +790,7 @@ async function main(): Promise<void> {
           architectureStops: tourSteps.filter((s) => s.architecture).length,
           files: codeTour.itinerary,
           interpreted: tourSteps.some((s) => s.interpreted),
-          ...(voice ? { voice: { voiced: voice.stops.filter(Boolean).length, stops: voice.stops.length } } : {}),
+          ...(voice ? { voice: voiceRecord(voice) } : {}),
         },
         new Date().toISOString(),
         placed?.beside.length ? { folder: voiceFolder, files: placed.beside } : undefined,

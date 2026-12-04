@@ -152,7 +152,11 @@ describe('the script, its key and the budget', () => {
     expect(savedTourServes({ voice: undefined }, false)).toBe(true);
     expect(savedTourServes({ voice: undefined }, true)).toBe(false);
     expect(savedTourServes({ voice: { voiced: 0, stops: 5 } }, true)).toBe(false);
-    expect(savedTourServes({ voice: { voiced: 4, stops: 5 } }, true)).toBe(true);
+    // T-90: a tour saved with silent stops before names lists (no `names` mark) is rebuilt once, so a stop that went
+    // silent on a code name gets its list; one saved with lists, or with every stop voiced, is reused
+    expect(savedTourServes({ voice: { voiced: 4, stops: 5 } }, true)).toBe(false);
+    expect(savedTourServes({ voice: { voiced: 4, stops: 5, names: true } }, true)).toBe(true);
+    expect(savedTourServes({ voice: { voiced: 5, stops: 5 } }, true)).toBe(true);
     expect(savedTourServes({ voice: { voiced: 4, stops: 5 } }, false)).toBe(true);
   });
 });

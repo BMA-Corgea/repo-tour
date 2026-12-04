@@ -12,14 +12,19 @@
  * ear write a sound-alike.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { voiceStops, knownNames } from '../src/voice.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  voiceStops, knownNames, soundKey, spellingFits, namesList, voiceRecord, savedTourServes, type Reworder, type VoiceResult,
+} from '../src/voice.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FAKE = path.join(REPO_ROOT, 'test', 'fixtures', 'voice', 'fake-narrate');
+const TSX = pathToFileURL(path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
 
 let scratch: string;
 beforeAll(() => { scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-tour-t90-')); });
@@ -34,14 +39,26 @@ const logged = (log: string): Call[] => (fs.existsSync(log)
 const scriptsSent = (log: string): Script[] => logged(log).flatMap((c) => c.docs.filter((d): d is Script => d !== null));
 
 /** Voice one stop through the stand-in, whose ear writes `ear`'s words for the words said. */
-async function voiceOne(beats: string[], ear: Record<string, string>, known: Set<string>) {
-  const cache = fresh('cache'), log = path.join(fresh('log'), 'calls');
+async function voiceOne(beats: string[], ear: Record<string, string>, known: Set<string>, cache: string = fresh('cache')) {
+  const log = path.join(fresh('log'), 'calls');
   const r = await voiceStops([beats], {
     cacheDir: cache, narrate: FAKE, names: known,
     env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify(ear) },
   });
   return { r, cache, log, sent: scriptsSent(log) };
 }
+
+/** Where the voice cache keeps a name's spellings (src/voice.ts spellingsFile). */
+const spellingsPath = (cache: string, squashed: string): string => path.join(cache, 'names',
+  `${createHash('sha256').update(JSON.stringify(['repo-tour-names-1', squashed])).digest('hex')}.json`);
+
+/** Every spellings file the voice cache holds, as written. */
+const spellingFiles = (cache: string): { name: string; spellings: unknown[] }[] => {
+  const dir = path.join(cache, 'names');
+  return fs.existsSync(dir)
+    ? fs.readdirSync(dir).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { name: string; spellings: unknown[] })
+    : [];
+};
 
 describe('a stop whose code name the ear writes as a sound-alike', () => {
   it('"picks" heard "pix": the stop is voiced, and the script that reached narrate lists picks as "pix"', async () => {
@@ -93,4 +110,241 @@ describe('what never goes in a list', () => {
     expect(sent.every((s) => s.names === undefined), JSON.stringify(sent)).toBe(true);
     expect(fs.existsSync(path.join(cache, 'names')) ? fs.readdirSync(path.join(cache, 'names')) : []).toEqual([]);
   });
+});
+
+describe('each spelling sounds like its name (the sound-alike key)', () => {
+  it('the pairs the ear wrote in T-72 and T-80 pass; a word that only shares a letter or two does not', () => {
+    const taken: [string, string][] = [
+      ['picks', 'pix'], ['picks', 'pics'], ['git', 'get'], ['auto SQL', 'audoscal'], ['picks pyrunner', 'pix pirunner'],
+      ['sys', 'sis'], ['SQL', 'sequel'], ['pyrunner', 'pie runner'], ['codetour', 'code to our'], ['cli', 'kly'],
+    ];
+    for (const [name, sp] of taken) expect(spellingFits(name, sp), `${name} / ${sp}: ${soundKey(name)} ${soundKey(sp)}`).toBe(true);
+    const refused: [string, string][] = [
+      ['env', 'end'], ['git', 'gate'], ['null', 'know'], ['repo ref', 'repo wrath'], ['picks', 'picks'], ['picks', 'Picks'],
+      ['picks', ''], ['picks', 'p1x'], ['picks', '$picks'], ['picks', '50%'], ['git', 'g'], ['a', 'e'],
+    ];
+    for (const [name, sp] of refused) expect(spellingFits(name, sp), `${name} / ${sp}`).toBe(false);
+  });
+
+  it('a spelling that is itself another name the tour knows is not taken', () => {
+    const known = knownNames({ toured: ['pics/a.py', 'picks/b.py'], all: [], symbols: [] });
+    expect(spellingFits('picks', 'pics', known)).toBe(false);
+    expect(spellingFits('picks', 'pix', known)).toBe(true);
+  });
+
+  it('the known limit: vowels after the first are not compared, so "packs" passes for "picks"', () => {
+    // review.md names this; the report lists every spelling used with its name, for the spot check
+    expect(soundKey('packs')).toBe(soundKey('picks'));
+  });
+});
+
+describe('a list never stops a stop: none reaches narrate that the kit would refuse', () => {
+  /** What the stand-in (as the kit's compile_names) says of a list: its exit code. */
+  const narrateSays = (names: unknown): number | null => {
+    const dir = fresh('bad');
+    fs.writeFileSync(path.join(dir, 'script.json'), JSON.stringify({ voice: 'am_michael', speed: 1, beats: ['The picks folder.'], names }));
+    return spawnSync(FAKE, [path.join(dir, 'script.json'), path.join(dir, 'out')], { stdio: 'ignore' }).status;
+  };
+
+  const cases: [string, [unknown, unknown][]][] = [
+    ['two names that squash to one', [['auto SQL', ['audoscal']], ['autoSQL', ['otto sequel']]]],
+    ['a name with no words', [['--', ['pix']], ['picks', ['pix']]]],
+    ['a spelling with no words', [['picks', ['...', 'pix']]]],
+    ['an empty list of spellings', [['picks', []], ['git', ['get']]]],
+    ['spellings not a list', [['picks', 'pix'], ['git', ['get']]]],
+    ['a spelling not a string', [['picks', [7, 'pix']]]],
+  ];
+  for (const [what, entries] of cases) {
+    it(`${what}: the kit would exit 2 on it as written; namesList() makes a list it takes`, () => {
+      expect(narrateSays(Object.fromEntries(entries)), 'the stand-in took a bad list').toBe(2);
+      const list = namesList(entries);
+      if (list !== undefined) expect(narrateSays(list), JSON.stringify(list)).toBe(0);
+    });
+  }
+
+  it('the merges and drops, exactly', () => {
+    expect(namesList([['auto SQL', ['audoscal']], ['autoSQL', ['otto sequel', 'audo-scal']]]))
+      .toEqual({ 'auto SQL': ['audoscal', 'otto sequel'] });
+    expect(namesList([['picks', ['picks', 'Picks', 'pix', 'PIX', 'p1x', '$x', '']]])).toEqual({ picks: ['pix'] });
+    expect(namesList([['picks', []], ['', ['x']], ['r2d2', ['are']]])).toBeUndefined();
+    expect(namesList([])).toBeUndefined();
+  });
+
+  it('two forms of one name in a stop ("autoSQL" and "AutoSQL"): one entry, and the stop is voiced', async () => {
+    const known = knownNames({ toured: ['autosql/core.py'], all: [], symbols: ['autoSQL', 'AutoSQL'] });
+    const cache = fresh('cache');
+    const first = await voiceOne(['autoSQL compiles the query.'], { 'auto SQL': 'audoscal' }, known, cache);
+    expect(first.r.stops[0]).not.toBeNull();
+    const { r, sent } = await voiceOne(['AutoSQL, or autoSQL, reads the query.'], { 'auto SQL': 'audoscal' }, known, cache);
+    expect(r.cannot, 'narrate refused the list').toBeNull();
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(Object.keys(sent.at(-1)!.names ?? {})).toHaveLength(1);
+  });
+
+  it('a kept spellings file changed by hand: only the spellings that fit reach narrate', async () => {
+    const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
+    const cache = fresh('cache');
+    fs.mkdirSync(path.join(cache, 'names'));
+    fs.writeFileSync(spellingsPath(cache, 'picks'),
+      JSON.stringify({ name: 'picks', spellings: ['', '...', 'picks', 'Picks', 'p1x', 7, 'end', 'packs', 'pix'] }));
+    fs.writeFileSync(spellingsPath(cache, 'git'), JSON.stringify({ name: 'git', spellings: [] }));
+    fs.writeFileSync(spellingsPath(cache, 'records'), JSON.stringify({ name: 'other', spellings: ['records'] }));
+    const { r, sent } = await voiceOne(['The picks folder keeps git records.'], { picks: 'pix' }, known, cache);
+    expect(r.cannot, 'narrate refused the list').toBeNull();
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    // "packs" fits the key (the known limit), so it stays; the rest are dropped
+    expect(sent[0]!.names).toEqual({ picks: ['packs', 'pix'] });
+  });
+});
+
+describe('no stale voice', () => {
+  const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
+  const beats = ['The picks folder holds the records.'];
+
+  it('a re-run builds the same list, so its voice comes from the cache: no narrate call', async () => {
+    const cache = fresh('cache');
+    await voiceOne(beats, { picks: 'pix' }, known, cache);
+    const again = await voiceOne(beats, { picks: 'pix' }, known, cache);
+    expect(again.r.fromCache).toBe(1);
+    expect(logged(again.log)).toHaveLength(0);
+  });
+
+  it("a stop whose list changed is voiced again, not served a voice made with the old list", async () => {
+    const cache = fresh('cache');
+    const a = await voiceOne(beats, { picks: 'pix' }, known, cache);
+    // the ear wrote it a second way since: the list grows
+    const file = spellingsPath(cache, 'picks');
+    fs.writeFileSync(file, JSON.stringify({ name: 'picks', spellings: ['pix', 'pics'] }));
+    const b = await voiceOne(beats, { picks: 'pix' }, known, cache);
+    expect(b.r.fromCache).toBe(0);
+    expect(b.sent).toHaveLength(1);
+    expect(b.sent[0]!.names).toEqual({ picks: ['pics', 'pix'] });
+    expect(b.r.stops[0]!.key).not.toBe(a.r.stops[0]!.key);
+  });
+
+  it('a voice folder whose timings.json names another list (or none) does not serve the script', async () => {
+    const cache = fresh('cache');
+    const a = await voiceOne(beats, { picks: 'pix' }, known, cache);
+    const t = path.join(cache, a.r.stops[0]!.key, 'timings.json');
+    const doc = JSON.parse(fs.readFileSync(t, 'utf8')) as { names?: unknown };
+    delete doc.names;
+    fs.writeFileSync(t, JSON.stringify(doc));
+    const b = await voiceOne(beats, { picks: 'pix' }, known, cache);
+    expect(b.r.fromCache).toBe(0);
+    expect(b.sent).toHaveLength(1);
+    expect(b.r.stops[0]).not.toBeNull();
+  });
+
+  it('a stop with no list keeps the key it had before lists, so a voice cached then still serves', async () => {
+    const cache = fresh('cache');
+    const plain = await voiceOne(['The records are read in order.'], {}, known, cache);
+    expect(plain.sent[0]!.names).toBeUndefined();
+    const t = JSON.parse(fs.readFileSync(path.join(cache, plain.r.stops[0]!.key, 'timings.json'), 'utf8')) as object;
+    expect('names' in t).toBe(false);
+  });
+
+  it('the saved record carries the mark; a record with silent stops and no mark is rebuilt once', () => {
+    const r = { stops: [{}, null, {}] } as unknown as VoiceResult;
+    expect(voiceRecord(r)).toEqual({ voiced: 2, stops: 3, names: true });
+    expect(savedTourServes({ voice: voiceRecord(r) }, true)).toBe(true);
+    expect(savedTourServes({ voice: { voiced: 2, stops: 3 } }, true)).toBe(false);
+  });
+});
+
+describe('the spellings kept', () => {
+  it('never hold a spelling that fails the sound-alike key, whatever the ear wrote', async () => {
+    const known = knownNames({ toured: ['picks/a.py', 'env/b.py', 'nulls/c.py'], all: [], symbols: ['autoSQL'] });
+    const cache = fresh('cache');
+    // two that fit, three that do not ("end" for env, "know" for nulls, "gate" for git)
+    await voiceOne(['The picks folder and the env folder.'], { picks: 'pix', env: 'end' }, known, cache);
+    await voiceOne(['nulls and git and autoSQL.'], { nulls: 'knows', git: 'gate', 'auto SQL': 'audoscal' }, known, cache);
+    // and a file changed by hand, then learned into again
+    fs.writeFileSync(spellingsPath(cache, 'picks'), JSON.stringify({ name: 'picks', spellings: ['end', 'pix', 'p1cks'] }));
+    await voiceOne(['Then picks again.'], { picks: 'pics' }, known, cache);
+    const files = spellingFiles(cache);
+    expect(files.map((f) => f.name).sort()).toEqual(['auto SQL', 'picks']);
+    for (const f of files) {
+      for (const sp of f.spellings) {
+        expect(typeof sp).toBe('string');
+        expect(soundKey(sp as string), `${f.name} / ${String(sp)}`).toBe(soundKey(f.name));
+      }
+    }
+    // the hand-written "end" and "p1cks" are gone once the file is written again
+    expect(files.find((f) => f.name === 'picks')!.spellings).toEqual(['pix', 'pics']);
+  });
+});
+
+describe('a rebuild asks the model for no text it already has', () => {
+  it('the second run asks only to reword the beat that fails again: not the name, not the beat reworded before', async () => {
+    const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
+    const cache = fresh('cache');
+    const asked: string[] = [];
+    const reword: Reworder = async (asks) => {
+      asked.push(...asks.map((a) => a.caption));
+      return asks.map((a) => [{ caption: a.caption.replace(/unsayable/g, 'sayable'), said: a.caption.replace(/unsayable/g, 'sayable') }]);
+    };
+    const stops = [['The picks folder holds the records.'], ['It doubles the unsayable number.'], ['The rows are read in order.']];
+    const run = async (): Promise<{ r: VoiceResult; calls: number }> => {
+      const log = path.join(fresh('log'), 'calls');
+      const r = await voiceStops(stops, {
+        cacheDir: cache, narrate: FAKE, names: known, reword,
+        env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ picks: 'pix', rows: 'rose' }) },
+      });
+      return { r, calls: logged(log).length };
+    };
+    const first = await run();
+    expect(first.r.stops.map(Boolean)).toEqual([true, true, false]);
+    const firstAsks = asked.splice(0);
+    expect(firstAsks).toContain('It doubles the unsayable number.');
+    expect(firstAsks).not.toContain('The picks folder holds the records.');
+    const second = await run();
+    expect(second.r.stops.map(Boolean)).toEqual([true, true, false]);
+    expect(second.r.fromCache).toBe(2);
+    // only the plain word that fails again ("rows" heard "rose") is asked about, once a round
+    expect(new Set(asked)).toEqual(new Set(['The rows are read in order.']));
+  });
+});
+
+describe('repo-tour tour --voice: where the spellings go', () => {
+  async function cli(args: string[], env: Record<string, string>): Promise<{ code: number | null; out: string }> {
+    const child = spawn(process.execPath, ['--import', TSX, path.join(REPO_ROOT, 'src', 'cli.ts'), ...args], {
+      cwd: fresh('cwd'), env: { ...process.env, TMPDIR: fresh('tmp'), ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    child.stdout.on('data', (b: Buffer) => { out += b.toString(); });
+    child.stderr.on('data', (b: Buffer) => { out += b.toString(); });
+    const code = await new Promise<number | null>((resolve) => child.on('exit', (c) => resolve(c)));
+    return { code, out };
+  }
+  /** Every file under a folder with its bytes, to compare before and after. */
+  const snapshot = (dir: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    const walk = (d: string): void => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p); else out[path.relative(dir, p)] = fs.readFileSync(p, 'base64');
+      }
+    };
+    walk(dir);
+    return out;
+  };
+
+  it('beside the voice cache, never into the toured repository', async () => {
+    const repo = fresh('repo');
+    fs.writeFileSync(path.join(repo, 'helper.ts'), '/** doubles it */\nexport function helper(n: number) { return n * 2; }\n');
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'import { helper } from "./helper.js";\nexport function main() { return helper(2); }\n');
+    const before = snapshot(repo);
+    const cache = fresh('cache');
+    const log = path.join(fresh('log'), 'calls');
+    const view = path.join(fresh('out'), 'view.html');
+    const r = await cli(['tour', repo, '--voice', '--no-write', '--no-interpret', '--view', view], {
+      REPO_TOUR_NARRATE: FAKE, REPO_TOUR_VOICE_CACHE: cache, FAKE_NARRATE_LOG: log,
+      FAKE_NARRATE_EAR: JSON.stringify({ helper: 'halper' }),
+    });
+    expect(r.code, r.out).toBe(0);
+    expect(r.out, 'a stop is captions only').not.toMatch(/not voiced/);
+    expect(scriptsSent(log).some((sc) => JSON.stringify(sc.names ?? {}).includes('halper'))).toBe(true);
+    expect(spellingFiles(cache).map((f) => f.name)).toEqual(['helper']);
+    expect(snapshot(repo)).toEqual(before);
+  }, 90_000);
 });
