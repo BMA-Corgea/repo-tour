@@ -1047,8 +1047,9 @@ class Spellings {
     // the file is shared by every tour this cache voices: what it holds is kept, though this tour leaves out a
     // spelling that is one of its own names
     const kept = this.kept(name);
-    if (kept.length >= SPELLINGS_PER_NAME) return false;
     list.push(spelling);
+    if (kept.some((sp) => squash(sp) === squash(spelling))) return true;     // another tour kept it meanwhile
+    if (kept.length >= SPELLINGS_PER_NAME) { list.pop(); return false; }
     try {
       const f = spellingsFile(this.cacheDir, name);
       ensureSafeDir(this.cacheDir, path.dirname(f));
@@ -1102,14 +1103,27 @@ const INNER_SPELLINGS = 32;
  * refuses what it took before, and a stop that spoke goes on speaking. These are made for the script, not kept.
  */
 function listFor(beats: SaidBeat[], spellings: Spellings, known: ReadonlySet<string>): NamesList | undefined {
-  const entries: [string, string[]][] = [];
+  // the kit applies one list to every beat of the script, so a name inside a longer one counts wherever it is said
+  const listed = new Map<string, { name: string; words: string[]; spellings: string[] }>();
   for (const b of beats) {
-    const spans = nameSpans(b, known).map((s) => ({ ...s, spellings: spellings.of(s.name) }));
-    const listed = spans.filter((s) => s.spellings.length);
-    for (const s of listed) {
-      const inner = listed.filter((t) => t !== s && s.from <= t.from && t.to <= s.to && t.to - t.from < s.to - s.from);
-      if (s.spellings.length) entries.push([s.name, [...s.spellings, ...innerSpellings(s, inner)]]);
+    for (const s of nameSpans(b, known)) {
+      const words = lowerWords(s.name);
+      const key = words.join(' ');
+      if (listed.has(key)) continue;
+      const sp = spellings.of(s.name);
+      if (sp.length) listed.set(key, { name: s.name, words, spellings: sp });
     }
+  }
+  const entries: [string, string[]][] = [];
+  for (const e of listed.values()) {
+    const inner: { from: number; to: number; spellings: string[] }[] = [];
+    for (const t of listed.values()) {
+      if (t.words.length >= e.words.length) continue;
+      for (let at = 0; at + t.words.length <= e.words.length; at++) {
+        if (t.words.every((w, k) => e.words[at + k] === w)) inner.push({ from: at, to: at + t.words.length, spellings: t.spellings });
+      }
+    }
+    entries.push([e.name, [...e.spellings, ...innerSpellings({ name: e.name, from: 0 }, inner)]]);
   }
   return namesList(entries);
 }
@@ -1344,6 +1358,8 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   /** stop and what is said, for beats whose last failure there was only names the ear spells another way, now listed */
   const explained = new Set<string>();
   const explainedId = (i: number, said: string): string => `${i}\n${said}`;
+  /** stops whose listed-name beats were held back from one reword round already */
+  const heldOnce = new Set<number>();
 
   // each beat's caption and spoken form: a rewording kept from before, else the caption and speakable()
   const chosen = new Map<string, Reword>();                         // caption beat -> rewording, this run
@@ -1459,23 +1475,32 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
     // the beats to reword: each failed beat of a rejected stop, once
     const asks: RewordAsk[] = [];
     const askOf = new Map<string, number>();
+    let held = false;
     for (const [i, f] of rejected) {
-      // a beat that failed only on names now listed is not reworded while its stop has that list still to try: the
-      // voice says the name as written. Once the list was tried and the stop failed the same way, it is reworded.
-      const listToTry = f.beats.some((n) => {
+      // A beat that failed only on names now listed is held back from rewording once for its stop, in any round but
+      // the last, while the stop has that list still to try: the voice then says the name as written. Held once, it
+      // is reworded in the next round like any failed beat, so a list that does not help costs one round at most.
+      const isExplained = (n: number): boolean => {
         const orig = beatsPerStop[i]![n - 1];
         return orig !== undefined && explained.has(explainedId(i, planOf(orig).said));
-      }) && ((j) => j !== null && j.key !== failedKey.get(i))(jobOf(beatsPerStop[i]!));
+      };
+      const hold = round < REWORD_ROUNDS && !heldOnce.has(i) && f.beats.some(isExplained)
+        && ((j) => j !== null && j.key !== failedKey.get(i))(jobOf(beatsPerStop[i]!));
+      if (hold) { heldOnce.add(i); held = true; }
       for (const n of f.beats) {
         const orig = beatsPerStop[i]![n - 1];
         if (orig === undefined || askOf.has(orig) || chosen.has(orig)) continue;
-        if (listToTry && explained.has(explainedId(i, planOf(orig).said))) continue;
+        if (hold && isExplained(n)) continue;
         askOf.set(orig, asks.length);
         const names = namesIn(orig, known);
         asks.push({ caption: orig, ...(names.length ? { names } : {}), tried: tried.get(orig) ?? [] });
       }
     }
-    if (!asks.length) break;
+    if (!asks.length) {
+      if (!held) break;
+      await voiceAgain();                                             // the list held back for: tried now
+      continue;
+    }
     opts.onRewording?.(asks.length, round);
     // a few beats per call, a few calls at once; a call that fails costs only its own beats this round
     const cands: Reword[][] = asks.map(() => []);

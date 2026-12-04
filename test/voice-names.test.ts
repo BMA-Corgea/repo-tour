@@ -443,4 +443,53 @@ describe('found in review (evidence/T-90/review.md)', () => {
     expect(last.beats).toEqual(['The picks folder holds the records.', 'The lines are read in order.']);
     expect(last.names).toEqual({ picks: ['pix'] });
   });
+
+  it('voicing: when the retry with its list hears the name another way, the stop still speaks (review 2, R1)', async () => {
+    // "git" heard "get", then "geet" on the retry: the stop is tried again with both, not left silent
+    const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
+    const log = path.join(fresh('log'), 'calls');
+    let asked = 0;
+    const r = await voiceStops([['It keeps the git head of the repository.']], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known,
+      reword: async (asks) => { asked += asks.length; return asks.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EARS: JSON.stringify([{ git: 'get' }, { git: 'geet' }]) },
+    });
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(asked).toBe(0);
+    expect(scriptsSent(log).at(-1)!.names).toEqual({ git: ['geet', 'get'] });
+  });
+
+  it('voicing: a list that does not help is reworded in the next round, so the stop is not lost (review 2, R1)', async () => {
+    // the git beat is held back once while the rows beat is reworded; the retry with the list fails on "geet", and
+    // the ear keeps changing, so the list can never pass: the git beat is reworded next round and the stop speaks
+    const known = knownNames({ toured: ['picks/records.py'], all: [], symbols: [] });
+    const asked: string[] = [];
+    const reword: Reworder = async (asks) => {
+      asked.push(...asks.map((a) => a.caption));
+      return asks.map((a) => [{ caption: a.caption.replace('rows', 'lines'), said: a.caption.replace('rows', 'lines').replace('git', 'G I T') }]);
+    };
+    // each retry hears git a new way that fits its key, so the list keeps changing and would be held for ever
+    const ears = ['get', 'get', 'geet', 'gitt', 'jit', 'jet', 'jitt', 'gyt'].map((g) => ({ git: g, rows: 'rose' }));
+    const r = await voiceStops([['It keeps the git head of the repository.', 'The rows are read in order.']], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known, reword,
+      env: { FAKE_NARRATE_LOG: path.join(fresh('log'), 'calls'), FAKE_NARRATE_EARS: JSON.stringify(ears) },
+    });
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(asked[0]).toBe('The rows are read in order.');
+    expect(asked).toContain('It keeps the git head of the repository.');
+  });
+
+  it('a longer name gets its inner name\'s spellings when another beat of the stop says the inner name (review 2, R2)', async () => {
+    const known = knownNames({ toured: ['picks/pyrunner.py'], all: ['picks/pyrunner.py'], symbols: [] });
+    const cache = fresh('cache');
+    fs.mkdirSync(path.join(cache, 'names'));
+    const own = ['picks pirunner', 'pics pyrunner', 'pics pirunner', 'picks pie runner', 'pics pie runner', 'pikes pyrunner'];
+    fs.writeFileSync(spellingsPath(cache, 'pickspyrunner'), JSON.stringify({ name: 'picks pyrunner', spellings: own }));
+    fs.writeFileSync(spellingsPath(cache, 'picks'),
+      JSON.stringify({ name: 'picks', spellings: ['pix', 'pics', 'pyx', 'pikes', 'pecks', 'pucks'] }));
+    const { r, sent } = await voiceOne(['The picks folder holds the records.', 'Then picks/pyrunner runs the plan.'],
+      { picks: 'pix' }, known, cache);
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(sent[0]!.names!['picks pyrunner']).toContain('pix pyrunner');
+  });
 });

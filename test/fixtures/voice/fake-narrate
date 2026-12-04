@@ -21,6 +21,8 @@
 // a name with no words, two names that squash to one, spellings not a list or empty, a spelling with no words.
 // FAKE_NARRATE_EAR (JSON {"words said": "words heard"}, off by default) makes the ear write those words, matched
 // whole and in any case, for every beat of every script: "picks" heard "pix". A beat heard as other words fails.
+// FAKE_NARRATE_EARS (a JSON list of such maps, with FAKE_NARRATE_LOG) gives call n (from 0) the n-th ear, and every
+// call after the list the last: an ear that writes a name one way, then another way when it is tried again.
 // Paths are resolved through links, as the kit's Path.resolve() does, so stderr names a script by its real path.
 // Each call appends one JSON line {argv, scripts, docs} to FAKE_NARRATE_LOG when that is set, so a test can count
 // calls and read each script as it reached narrate.
@@ -131,7 +133,13 @@ const compiled = scripts.map((sc, i) => {
   if (!('names' in sc)) return null;
   try { return compileNames(sc.names); } catch (e) { return die(2, `${pairs[i][0]}: names: ${e.message}`); }
 });
-const ear = Object.entries(process.env.FAKE_NARRATE_EAR ? JSON.parse(process.env.FAKE_NARRATE_EAR) : {});
+const earOfCall = () => {
+  const ears = JSON.parse(process.env.FAKE_NARRATE_EARS);
+  const n = fs.readFileSync(process.env.FAKE_NARRATE_LOG, 'utf8').split('\n').filter(Boolean).length - 1;
+  return ears[Math.min(n, ears.length - 1)] ?? {};
+};
+const ear = Object.entries(process.env.FAKE_NARRATE_EARS && process.env.FAKE_NARRATE_LOG ? earOfCall()
+  : process.env.FAKE_NARRATE_EAR ? JSON.parse(process.env.FAKE_NARRATE_EAR) : {});
 const escape = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const byEar = (b) => ear.reduce((t, [w, h]) => t.replace(new RegExp(`(?<![A-Za-z0-9])${escape(w)}(?![A-Za-z0-9])`, 'gi'), h), b);
 
