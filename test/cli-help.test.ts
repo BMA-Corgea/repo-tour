@@ -8,7 +8,8 @@
  * Every run here is in a scratch git repository with HOME pointed at a scratch folder, and every outside program the
  * CLI could start (the claude and codex CLIs, the narrator, the clip recorder) is a stand-in that writes one line to a
  * log when it is started. A help run must leave that log missing and the repository, HOME and the working folder
- * exactly as they were, hidden entries included.
+ * exactly as they were, hidden entries included. The checkout's own `.cache/` (where a tour records itself) is shared
+ * with the rest of the suite, so it is not listed; its registry must just never name the scratch repository.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -22,6 +23,8 @@ const TSX = pathToFileURL(path.join(ROOT, 'node_modules', 'tsx', 'dist', 'loader
 const CLI = path.join(ROOT, 'src', 'cli.ts');
 /** the foreman's port for this seat; `serve --help` is given it and must not take it */
 const PORT = '7791';
+/** where a tour records itself, in this checkout (src/library.ts registryPath) */
+const REGISTRY = path.join(ROOT, '.cache', 'registry.json');
 
 let scratch = '';
 let repo = '';
@@ -89,12 +92,22 @@ function listing(dir: string): string[] {
 interface Run { code: number | null; out: string; err: string; timedOut: boolean; before: string[]; after: string[]; called: string }
 
 /** Run the CLI in the scratch repository and say what it printed, whether it ended, and what it touched. */
+/** The registry's records of the scratch repository, so a run that records a tour of it shows. */
+function recorded(): string {
+  try {
+    const all = JSON.parse(fs.readFileSync(REGISTRY, 'utf8')) as Array<{ repoPath?: string }>;
+    return JSON.stringify(all.filter((t) => t.repoPath === repo));
+  } catch { return '[]'; }
+}
+
 function run(args: string[], timeout = 30_000): Run {
   const before = [...listing(repo), '--', ...listing(home)];
+  const records = recorded();
   const r = spawnSync(process.execPath, ['--import', TSX, CLI, ...args], { cwd: repo, env, encoding: 'utf8', timeout });
   const after = [...listing(repo), '--', ...listing(home)];
-  const called = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '';
+  let called = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '';
   if (called) fs.rmSync(calls);
+  if (recorded() !== records) called += 'a tour of the scratch repository was recorded\n';
   return {
     code: r.status, out: r.stdout ?? '', err: r.stderr ?? '',
     timedOut: (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT', before, after, called,
@@ -145,6 +158,25 @@ describe('a command with --help or -h prints its usage and does nothing else', (
     expect(r.after).toEqual(r.before);
     expect(fs.existsSync(path.join(scratch, 'v.html'))).toBe(false);
   }, 40_000);
+
+  // where a flag's value would go, help still wins: a page named -h is never what someone typing it wants
+  for (const [args, first] of [
+    [['tour', '--view', '-h'], 'usage: repo-tour tour'],
+    [['pr', '--pr', '--help'], 'usage: repo-tour pr'],
+    [['pr', '--base', '-h', '--head', 'x'], 'usage: repo-tour pr'],
+    [['clip', '--stops', '-h'], 'usage: repo-tour clip'],
+    [['tour', '-help'], 'usage: repo-tour tour'],
+    [['serve', '--port', PORT, '-help'], 'usage: repo-tour serve'],
+  ] as Array<[string[], string]>) {
+    it(`${args.join(' ')}`, () => {
+      const r = run(args);
+      expect(r.timedOut, `it did not end: ${r.out}`).toBe(false);
+      expect(r.code, r.err).toBe(0);
+      expect(r.out.startsWith(first), r.out).toBe(true);
+      expect(r.called).toBe('');
+      expect(r.after).toEqual(r.before);
+    }, 40_000);
+  }
 });
 
 describe('the full usage', () => {
@@ -157,6 +189,14 @@ describe('the full usage', () => {
       expect(r.after).toEqual(r.before);
     }, 40_000);
   }
+
+  it('an option after the help word is not a command: help --json, -h --port N', () => {
+    for (const args of [['help', '--json'], ['-h', '--port', PORT], ['--help', '--', 'tour']]) {
+      const r = run(args);
+      expect(r.code, `${args.join(' ')}: ${r.err}`).toBe(0);
+      expect(r.out).toContain('repo-tour library ');
+    }
+  }, 40_000);
 
   it('help <command> prints that command’s usage and exits 0', () => {
     const r = run(['help', 'tour']);

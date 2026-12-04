@@ -124,13 +124,15 @@ interface Args {
   help: boolean;
 }
 
-/** The words that ask for help, as a command or as an option (T-81). */
-const HELP_WORDS = new Set(['help', '--help', '-h']);
+/** The options that ask for help (T-81); `-help` too, the spelling Go and Java tools use. */
+const HELP_FLAGS = new Set(['--help', '-h', '-help']);
+/** The words that ask for the full usage when they come first. */
+const HELP_WORDS = new Set(['help', ...HELP_FLAGS]);
 
 /**
  * Parse the command line.
  *
- * `--help` and `-h` before a `--` mean help wherever they stand, even where a flag's value would go
+ * `--help`, `-h` and `-help` before a `--` mean help wherever they stand, even where a flag's value would go
  * (`tour --view -h`): a person reaching for help must never start a tour instead (T-81). `--` ends the options, so
  * every token after it is an argument (`open -- --help` looks for a tour named `--help`).
  */
@@ -142,7 +144,7 @@ function parseArgs(argv: string[]): Args {
   };
   const rest = argv.slice(1);
   const dashes = rest.indexOf('--');
-  args.help = (dashes === -1 ? rest : rest.slice(0, dashes)).some((a) => a === '--help' || a === '-h');
+  args.help = (dashes === -1 ? rest : rest.slice(0, dashes)).some((a) => HELP_FLAGS.has(a));
   let options = true;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
@@ -151,7 +153,7 @@ function parseArgs(argv: string[]): Args {
       else args.target = a;
     }
     else if (a === '--') { options = false; }
-    else if (a === '--help' || a === '-h') { args.help = true; }
+    else if (HELP_FLAGS.has(a)) { args.help = true; }
     else if (a === '--top') { args.top = Number(rest[++i] ?? 25); }
     else if (a === '--no-write') { args.write = false; }
     else if (a === '--json') { args.json = true; }
@@ -206,7 +208,7 @@ const USAGE: CommandUsage[] = [
       '  --view FILE         write the metrics page to FILE',
       '  --max-rows N        rows in the metrics page (default 750)',
       '  --no-write          write neither the digest nor the page into the repository',
-      '  --json              print the digest\'s manifest as JSON',
+      '  --json              print the digest\'s manifest as JSON, instead of the report and the page',
     ],
   },
   {
@@ -259,13 +261,13 @@ const USAGE: CommandUsage[] = [
       '  --top N             how many ranked files to print (default 25)',
       '  --max-rows N        rows in the page (default 750)',
       '  --no-write          write neither the digest nor the page into the repository',
-      '  --json              print the digest\'s manifest as JSON',
+      '  --json              print the digest\'s manifest as JSON, instead of the report and the page',
     ],
   },
   {
     names: ['pr'],
     usage: 'repo-tour pr [path] (<number> | --pr N | --base REF --head REF) [options]',
-    line: ['repo-tour pr [path] <number> | --base REF --head REF       a tour of a pull request, against the digest on disk'],
+    line: ['repo-tour pr [path] <number> | --base REF --head REF    a tour of a pull request, against the digest on disk'],
     more: [
       'A tour of a pull request. Only the changed files are read and explained, against the digest already on',
       'disk (run the digest command on the repository first). Writes the page into <path>/.repo-tour/ unless',
@@ -292,6 +294,7 @@ const USAGE: CommandUsage[] = [
       '',
       '  --port N            the port to listen on (default 7788)',
       '  --state FILE        where the app keeps its list of loaded repositories',
+      '                      (default: .cache/loaded.json in this copy of repo-tour)',
       '  --no-interpret      ask no model; use only explanations already written',
       ...PROVIDER_FLAGS,
     ],
@@ -307,7 +310,7 @@ const USAGE: CommandUsage[] = [
     names: ['list'],
     usage: 'repo-tour list',
     line: ['repo-tour list                                          every tour you have made'],
-    more: ['Every tour made on this machine, newest first, with the path of its page.'],
+    more: ['Every tour this copy of repo-tour has made, newest first, with the path of its page.'],
   },
   {
     names: ['open'],
@@ -340,13 +343,14 @@ const USAGE: CommandUsage[] = [
     names: ['library'],
     usage: 'repo-tour library',
     line: ['repo-tour library                                       rebuild and print the index of all tours'],
-    more: ['Rebuild the index page of every tour made on this machine, and print its path.'],
+    more: ['Rebuild the index page of every tour this copy of repo-tour has made, and print its path.'],
   },
 ];
 
-/** The full usage: every command's entry, the first after `usage: `. */
+/** The full usage: every command's entry, the first after `usage: `, then how to ask one command for its options. */
 function fullUsage(): string[] {
-  return USAGE.flatMap((u) => u.line).map((l, i) => `${i === 0 ? 'usage: ' : '       '}${l}`);
+  const lines = [...USAGE.flatMap((u) => u.line), `${'repo-tour <command> --help'.padEnd(56)}that command's options and what it writes`];
+  return lines.map((l, i) => `${i === 0 ? 'usage: ' : '       '}${l}`);
 }
 
 /** One command's usage, or null when the word names no command. */
@@ -362,8 +366,9 @@ function commandUsage(command: string): string[] | null {
  */
 function helpRequest(args: Args, argv: string[]): { lines: string[]; code: number } | null {
   if (HELP_WORDS.has(args.command)) {
+    // the command after the help word, if one comes next (`help tour`); an option there (`help --json`) is no topic
     const topic = argv[1];
-    if (topic === undefined || HELP_WORDS.has(topic)) return { lines: fullUsage(), code: 0 };
+    if (topic === undefined || topic.startsWith('-')) return { lines: fullUsage(), code: 0 };
     const own = commandUsage(topic);
     return own ? { lines: own, code: 0 } : { lines: fullUsage(), code: 1 };
   }
