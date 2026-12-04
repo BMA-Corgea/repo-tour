@@ -120,7 +120,7 @@ describe('T-77', () => {
 
 describe('T-89', () => {
   it('src/ defines embedJson once, in embed.ts (T-89)', () => {
-    const defines = /\bfunction\s+embedJson\b|\b(?:const|let|var)\s+embedJson\s*=/;
+    const defines = /^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*embedJson\b|^\s*(?:export\s+)?(?:const|let|var)\s+embedJson\s*[:=]/m;
     const found: string[] = [];
     const walk = (dir: string): void => {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
