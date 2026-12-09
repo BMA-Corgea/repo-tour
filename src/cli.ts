@@ -120,18 +120,41 @@ interface Args {
   planInterpret: boolean;
   /** `plan --interpret` only: skip the model entirely and only fold in what is already cached */
   cachedOnly: boolean;
+  /** T-81: `--help` or `-h` among the options; the command prints its usage and does nothing else */
+  help: boolean;
 }
 
+/** The options that ask for help (T-81); `-help` too, the spelling Go and Java tools use. */
+const HELP_FLAGS = new Set(['--help', '-h', '-help']);
+/** The words that ask for the full usage when they come first. */
+const HELP_WORDS = new Set(['help', ...HELP_FLAGS]);
+
+/**
+ * Parse the command line.
+ *
+ * `--help`, `-h` and `-help` before a `--` mean help wherever they stand, even where a flag's value would go
+ * (`tour --view -h`): a person reaching for help must never start a tour instead (T-81). `--` ends the options, so
+ * every token after it is an argument (`open -- --help` looks for a tour named `--help`).
+ */
 function parseArgs(argv: string[]): Args {
   const args: Args = {
     command: argv[0] ?? 'help', target: '.', top: 25, write: true, json: false,
     view: null, maxRows: 750, interpret: true, model: DEFAULT_MODEL, fresh: false, voice: false, stops: null, out: null, fps: 15, width: 960, port: 7788, state: null, provider: null,
-    pr: null, base: null, head: null, noCold: false, planInterpret: false, cachedOnly: false,
+    pr: null, base: null, head: null, noCold: false, planInterpret: false, cachedOnly: false, help: false,
   };
   const rest = argv.slice(1);
+  const dashes = rest.indexOf('--');
+  args.help = (dashes === -1 ? rest : rest.slice(0, dashes)).some((a) => HELP_FLAGS.has(a));
+  let options = true;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
-    if (a === '--top') { args.top = Number(rest[++i] ?? 25); }
+    if (!options) {
+      if (args.command === 'pr' && args.pr === null && /^\d+$/.test(a)) args.pr = Number(a);
+      else args.target = a;
+    }
+    else if (a === '--') { options = false; }
+    else if (HELP_FLAGS.has(a)) { args.help = true; }
+    else if (a === '--top') { args.top = Number(rest[++i] ?? 25); }
     else if (a === '--no-write') { args.write = false; }
     else if (a === '--json') { args.json = true; }
     else if (a === '--view') { args.view = rest[++i] ?? ''; }
@@ -157,6 +180,201 @@ function parseArgs(argv: string[]): Args {
     else if (!a.startsWith('-')) { args.target = a; }
   }
   return args;
+}
+
+/**
+ * Each command's usage (T-81). `line` is its entry in the full usage, continuation lines indented as they print;
+ * `usage` and `more` are what `repo-tour <command> --help` prints. A command's own help names no other
+ * command as `repo-tour <command>`, so it never reads as the full usage.
+ */
+interface CommandUsage { names: string[]; usage: string; line: string[]; more: string[] }
+
+const PROVIDER_FLAGS = [
+  '  --provider ID       which model provider writes the explanations (the providers command lists them)',
+  `  --model NAME        which model (default for claude: ${DEFAULT_MODEL})`,
+];
+
+const USAGE: CommandUsage[] = [
+  {
+    names: ['digest'],
+    usage: 'repo-tour digest [path] [options]',
+    line: ['repo-tour digest <path> [--top N] [--view FILE] [--max-rows N] [--no-write] [--json]'],
+    more: [
+      'Read a repository and rank its files. No model is asked. Writes the digest and a metrics page into',
+      '<path>/.repo-tour/ unless --no-write.',
+      '',
+      '  <path>              the repository (default: the current folder)',
+      '  --top N             how many ranked files to print (default 25)',
+      '  --view FILE         write the metrics page to FILE',
+      '  --max-rows N        rows in the metrics page (default 750)',
+      '  --no-write          write neither the digest nor the page into the repository',
+      '  --json              print the digest\'s manifest as JSON, instead of the report and the page',
+    ],
+  },
+  {
+    names: ['tour'],
+    usage: 'repo-tour tour [path] [options]',
+    line: [
+      'repo-tour tour <path> [--view FILE] [--no-write]        the repo page + a tour of the code',
+      '       [--voice]                                        read each stop aloud (needs the voice lab; the model rewords a beat the voice check rejects)',
+    ],
+    more: [
+      'The repo page and a tour of its code. A model writes each stop\'s explanation, so a tour spends model',
+      'calls; an explanation already written for an unchanged file is reused. Writes the page into',
+      '<path>/.repo-tour/ and records the tour in your library.',
+      '',
+      '  <path>              the repository (default: the current folder)',
+      '  --view FILE         write the page to FILE',
+      '  --no-write          write neither the digest nor the page into the repository',
+      '  --fresh             rebuild even when this commit already has a tour',
+      '  --voice             read each stop aloud',
+      '  --no-interpret      ask no model; use only explanations already written',
+      ...PROVIDER_FLAGS,
+      '  --top N             how many ranked files to print (default 25)',
+    ],
+  },
+  {
+    names: ['plan'],
+    usage: 'repo-tour plan [path] [options]',
+    line: ['repo-tour plan <path> [--json] [--interpret [--cached-only]]   digest -> BuildPlan: the ordered decision list'],
+    more: [
+      'The digest turned into a BuildPlan: the ordered decisions that rebuild the repository. No model is asked',
+      'unless --interpret. Writes <path>/.repo-tour/build/plan.json.',
+      '',
+      '  <path>              the repository (default: the current folder)',
+      '  --json              print the whole plan as JSON',
+      '  --interpret         have a model explain each step (this spends model calls)',
+      '  --cached-only       with --interpret: ask no model; use only explanations already written',
+      ...PROVIDER_FLAGS,
+    ],
+  },
+  {
+    names: ['inspect'],
+    usage: 'repo-tour inspect [path] [options]',
+    line: ['repo-tour inspect <path> [--view FILE] [--top N]        the digest quality view (scores, signals)'],
+    more: [
+      'The digest\'s quality view: the scores and signals behind the ranking, as a page. No model is asked.',
+      'Writes the page into <path>/.repo-tour/ unless --no-write.',
+      '',
+      '  <path>              the repository (default: the current folder)',
+      '  --view FILE         write the page to FILE',
+      '  --top N             how many ranked files to print (default 25)',
+      '  --max-rows N        rows in the page (default 750)',
+      '  --no-write          write neither the digest nor the page into the repository',
+      '  --json              print the digest\'s manifest as JSON, instead of the report and the page',
+    ],
+  },
+  {
+    names: ['pr'],
+    usage: 'repo-tour pr [path] (<number> | --pr N | --base REF --head REF) [options]',
+    line: ['repo-tour pr [path] <number> | --base REF --head REF    a tour of a pull request, against the digest on disk'],
+    more: [
+      'A tour of a pull request. Only the changed files are read and explained, against the digest already on',
+      'disk (run the digest command on the repository first). Writes the page into <path>/.repo-tour/ unless',
+      '--view.',
+      '',
+      '  <path>              the repository (default: the current folder)',
+      '  <number>, --pr N    the GitHub pull request (needs gh)',
+      '  --base REF --head REF   two commits instead; needs no network',
+      '  --view FILE         write the page to FILE',
+      '  --no-interpret      ask no model; use only explanations already written',
+      '  --no-cold           when there is no digest, exit 3 without explaining how to make one',
+      ...PROVIDER_FLAGS,
+      '',
+      'Exits 2 when the pull request or its commits cannot be found, 3 when there is no digest.',
+    ],
+  },
+  {
+    names: ['serve', 'app'],
+    usage: 'repo-tour serve [options]',
+    line: ['repo-tour serve [--port N] [--state FILE]               THE APP: load repos, refresh to see changes'],
+    more: [
+      'The app: a server on 127.0.0.1 where you load repositories. They stay loaded, and refreshing a tour',
+      're-reads its repository. Also run as: repo-tour app',
+      '',
+      '  --port N            the port to listen on (default 7788)',
+      '  --state FILE        where the app keeps its list of loaded repositories',
+      '                      (default: .cache/loaded.json in this copy of repo-tour)',
+      '  --no-interpret      ask no model; use only explanations already written',
+      ...PROVIDER_FLAGS,
+    ],
+  },
+  {
+    names: ['providers'],
+    usage: 'repo-tour providers',
+    line: ['repo-tour providers                                     which LLMs can write explanations here'],
+    more: ['Which model providers can write explanations on this machine, and their models. It starts each',
+      'provider\'s program to check it is there.'],
+  },
+  {
+    names: ['list'],
+    usage: 'repo-tour list',
+    line: ['repo-tour list                                          every tour you have made'],
+    more: ['Every tour this copy of repo-tour has made, newest first, with the path of its page.'],
+  },
+  {
+    names: ['open'],
+    usage: 'repo-tour open [id]',
+    line: ['repo-tour open [id]                                     print the path of a saved tour'],
+    more: ['Print the path of a saved tour\'s page: the tour with that id (or the start of one), or with no id,',
+      'the newest tour of the current folder.'],
+  },
+  {
+    names: ['clip'],
+    usage: 'repo-tour clip [tour] [options]',
+    line: [
+      'repo-tour clip <tour> [--stops A-B] [--out DIR]         a stretch of the tour as an MP4, with its voice',
+      '       [--fps N] [--width PX]                           (default: every stop, 15 fps, 960 px wide)',
+    ],
+    more: [
+      'A stretch of a tour as an MP4 a phone plays, with its voice when the tour has one. Needs the motion',
+      'kit\'s clip.mjs (or its path in REPO_TOUR_CLIP).',
+      '',
+      '  <tour>              a tour\'s page, a folder holding one, or a saved tour\'s id',
+      '                      (default: the newest tour of the current folder)',
+      '  --stops A-B         stops A to B, counted from 1 (default: every stop)',
+      '  --out DIR           the folder for the clip, under your home folder',
+      '                      (default: ~/Videos/repo-tour/<repo>-stops-A-B/)',
+      '  --fps N             frames a second (default 15)',
+      '  --width PX          the page\'s width in CSS pixels, recorded at twice that (default 960)',
+    ],
+  },
+  {
+    names: ['library'],
+    usage: 'repo-tour library',
+    line: ['repo-tour library                                       rebuild and print the index of all tours'],
+    more: ['Rebuild the index page of every tour this copy of repo-tour has made, and print its path.'],
+  },
+];
+
+/** The full usage: every command's entry, the first after `usage: `, then how to ask one command for its options. */
+function fullUsage(): string[] {
+  const lines = [...USAGE.flatMap((u) => u.line), `${'repo-tour <command> --help'.padEnd(56)}that command's options and what it writes`];
+  return lines.map((l, i) => `${i === 0 ? 'usage: ' : '       '}${l}`);
+}
+
+/** One command's usage, or null when the word names no command. */
+function commandUsage(command: string): string[] | null {
+  const u = USAGE.find((c) => c.names.includes(command));
+  return u ? [`usage: ${u.usage}`, '', ...u.more] : null;
+}
+
+/**
+ * What a help request prints and its exit code, or null when the command line asks for no help (T-81).
+ * `repo-tour`, `help`, `--help` and `-h` print the full usage; `help <command>` and `<command> --help` print that
+ * command's. Help for a word that names no command is the full usage and exit 1, as an unknown command is.
+ */
+function helpRequest(args: Args, argv: string[]): { lines: string[]; code: number } | null {
+  if (HELP_WORDS.has(args.command)) {
+    // the command after the help word, if one comes next (`help tour`); an option there (`help --json`) is no topic
+    const topic = argv[1];
+    if (topic === undefined || topic.startsWith('-')) return { lines: fullUsage(), code: 0 };
+    const own = commandUsage(topic);
+    return own ? { lines: own, code: 0 } : { lines: fullUsage(), code: 1 };
+  }
+  if (!args.help) return null;
+  const own = commandUsage(args.command);
+  return own ? { lines: own, code: 0 } : { lines: fullUsage(), code: 1 };
 }
 
 function pad(s: string, n: number): string {
@@ -281,6 +499,13 @@ async function runPrMode(args: Args): Promise<void> {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+
+  // T-81: help first, before any command can start a model, a server or a recording, or write a file.
+  const help = helpRequest(args, process.argv.slice(2));
+  if (help) {
+    for (const l of help.lines) console.log(l);
+    process.exit(help.code);
+  }
 
   // `pr` alone gets a signal handler. GONS runs it, and stops it with a signal when it takes too
   // long. Its PR sides already listen for SIGINT and SIGTERM from the moment they exist to the
@@ -489,19 +714,9 @@ async function main(): Promise<void> {
   }
 
   if (args.command !== 'digest' && args.command !== 'tour' && args.command !== 'inspect' && args.command !== 'plan') {
-    console.log('usage: repo-tour digest <path> [--top N] [--view FILE] [--max-rows N] [--no-write] [--json]');
-    console.log('       repo-tour tour <path> [--view FILE] [--no-write]        the repo page + a tour of the code');
-    console.log('              [--voice]                                        read each stop aloud (needs the voice lab; the model rewords a beat the voice check rejects)');
-    console.log('       repo-tour plan <path> [--json] [--interpret [--cached-only]]   digest -> BuildPlan: the ordered decision list');
-    console.log('       repo-tour inspect <path> [--view FILE] [--top N]        the digest quality view (scores, signals)');
-    console.log('       repo-tour serve [--port N] [--state FILE]               THE APP: load repos, refresh to see changes');
-    console.log('       repo-tour providers                                     which LLMs can write explanations here');
-    console.log('       repo-tour list                                          every tour you have made');
-    console.log('       repo-tour open [id]                                     print the path of a saved tour');
-    console.log('       repo-tour clip <tour> [--stops A-B] [--out DIR]         a stretch of the tour as an MP4, with its voice');
-    console.log('              [--fps N] [--width PX]                           (default: every stop, 15 fps, 960 px wide)');
-    console.log('       repo-tour library                                       rebuild and print the index of all tours');
-    process.exit(args.command === 'help' ? 0 : 1);
+    // an unknown command (help itself never reaches here: helpRequest answered it above)
+    for (const l of fullUsage()) console.log(l);
+    process.exit(1);
   }
 
   // A tour is pinned to a commit. If one already exists for this exact commit and nothing
