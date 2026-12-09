@@ -10,6 +10,15 @@ here and found via the reference table below.
 <!-- What is in motion right now: one line per active ticket/effort —
      what, why, where it stands, what is next. Never pruned while live. -->
 
+- **Foreman run 2026-12-08 (the tour lane; GA-28, the owner's plan form of 2026-12-07, Q7, confirming his Dec 3
+  answers):** **T-80 is complete** (accepted for the owner on his "accept T-80", GA-28). Three changes landed and wait
+  at uat for the owner's accept. **T-90** (`2670b1b`): a spoken tour keeps each stop's names, so a stop whose name the
+  ear mishears no longer goes silent. autoSQL's tour speaks 32 of its 33 stops (30 before), and repo-tour's own still
+  speaks 30 of 30. **T-81** (`40e1057`): `--help` and `-h` print a command's usage and run nothing. **T-89**
+  (`122cf84`): the repo view uses the one shared embed helper, with no change on screen. **T-100** (the clip's code
+  panel at the window's size) waits on the owner's call: at 2x, that panel needs H.264 level 5, above the 4.2 the
+  phone clip keeps to. Filed and not built: **T-103** and **T-104** (autoSQL's stop 10 is still silent, because the
+  ear hears "env" as "end").
 - **Foreman run 2026-12-01 (tokens and motion, the tour lane; GA-25, the owner's form of 2026-12-01):** the tour
   starts to move. **T-70 is complete** (`d162dd9`, accepted for the owner by the foreman after its own check, GA-25):
   Next and Back now move the tour. The code pane glides to the stop's lines and the highlight sweeps in, the page
@@ -25,8 +34,8 @@ here and found via the reference table below.
   into an MP4 a phone plays. Michael reads each stop within 0.1 s of its start, with the captions under the code and a
   contact sheet beside it. Stops 4-8 of repo-tour's own tour make a 3.4 MB clip of two minutes. The clip cuts between
   stops. **T-77** (a safeguard on the served page, `ca0a41f`) is complete: the owner accepted it (GA-27). **T-80 is
-  landed** (`f529b06`, built under GA-27) and waits at uat for the owner's accept: a clip now moves the way the page
-  does. The code glides to the new lines, then the highlight sweeps in. Two clips for him are in its `uat.md`.
+  complete** (`f529b06`, built under GA-27, accepted for the owner under GA-28): a clip now moves the way the page
+  does. The code glides to the new lines, then the highlight sweeps in.
 - **Foreman run 2026-11-11 (the owner busy, then away from 5:35 pm Denver; announcements A-20261111-1712-5c46 and
   A-20261111-1731-24c9):** **T-58 is complete** (`c08940d`, signed off for the owner by the foreman after its own check,
   GA-19): a PR tour now tells the truth about the diff itself. A file turned into a folder tours instead of failing, an
@@ -81,26 +90,39 @@ here and found via the reference table below.
 - **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
 - **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
-- **T-80** (feature) — a recorded clip glides between stops: the tour's moves can be set to a time — landed `f529b06`, at uat; its accept is the owner's
-- **T-81** (bug) — `repo-tour tour --help` runs a whole model-written tour instead of printing help — intake (filed 2026-12-01)
+- **T-81** (bug) — `repo-tour tour --help` prints the command's usage and runs nothing — landed `40e1057`, at uat; its accept is the owner's
 - **T-88** (techdebt) — Follow-ups found in the 2026-12-01 run, kept as one ticket — intake, parked for the owner
+- **T-89** (techdebt) — the repo view uses the one shared embed helper (no change on screen) — landed `122cf84`, at uat; its accept is the owner's
+- **T-90** (feature) — a spoken tour keeps each stop's names, so a misheard name no longer silences a stop — landed `2670b1b`, at uat; its accept is the owner's
+- **T-91** (bug) — An unknown option is dropped silently: repo-tour tour --hlep runs a whole tour — intake
+- **T-92** (bug) — repo-tour tour help crashes with a raw file-not-found stack trace — intake
+- **T-100** (feature) — A clip's code panel takes the window's size again (T-88 item 20) — intake; waits on the owner's call (H.264 level)
+- **T-103** (feature) — A code name's dropped parts may be said aloud: 'slash api slash pick' for /api/pick — intake
+- **T-104** (bug) — autoSQL's stop 10 stays silent: the ear hears 'engine's env' as 'engine's end' — intake
 
 ## Waiting on
 
 <!-- Holds: "waiting at <gate> on <keyholder> since <date>, ping sent to
      <channel>" — no session should discover a hold by archaeology (ruling 24). -->
 
-- **T-80** waits at uat on the owner since 2026-12-02 (landed `f529b06` under GA-27). Its accept is his:
-  `.autodev/evidence/T-80/uat.md` holds the two clips. **T-55**, **T-68** and **T-88** are parked for the owner.
 - **T-21** and **T-33** — the owner said "not now" (GA-14, GA-15). **T-19** — parked by the owner (GA-13).
+- **T-81**, **T-89** and **T-90** wait at uat on the owner since 2026-12-08 (landed `40e1057`, `122cf84` and
+  `2670b1b` under GA-28). Their accepts are his, and each `uat.md` says what to look at. No page was sent, because he
+  was away. **T-100** waits on his call about the H.264 level. **T-55**, **T-68** and **T-88** are parked for the owner.
 
 ## Recent past (~15 items / ~30 days)
 
 <!-- One line per completed item, WITH the why. Newest first. Prune from the
      bottom; the permanent record lives in tickets, events.jsonl, and wiki. -->
 
-- 2026-12-02 **T-80 landed** (`f529b06`, GA-27) — a recorded clip glides between stops the way the live page does;
-  recorded twice it is byte-identical, and an independent checker said land. It waits at uat for the owner.
+- 2026-12-08 **T-90 landed** (`2670b1b`, GA-28). A stop whose code name the ear mishears no longer goes silent, so
+  autoSQL's tour speaks 32 of its 33 stops (30 before) and repo-tour's own speaks 30 of 30. Why: a silent stop is a
+  gap a buyer hears. It waits at uat.
+- 2026-12-08 **T-81 and T-89 landed** (`40e1057`, `122cf84`, GA-28). `--help` prints usage instead of running a
+  model-written tour, and the repo view shares one embed helper. Both wait at uat.
+- 2026-12-08 **T-80 COMPLETE** (GA-28). A recorded clip glides between stops the way the page does. The owner's Dec 3
+  "accept T-80" was confirmed on his Dec 7 plan form.
+- 2026-12-08 **T-101 and T-102 CLOSED duplicate** of T-91 and T-92, which were filed on Dec 3.
 - 2026-12-02 **T-73 complete** (`c536e2f`, GA-25) — `repo-tour clip` makes a narrated MP4 of a tour or a range of
   its stops, the proof GIMS can show a buyer; after landing it made a 76 s, 2.6 MB clip of autoSQL's tour (monitor).
 - 2026-12-02 **T-72 complete** (`7f3d841`, `e6bcbed`, GA-25) — Play speaks each stop in Michael's voice; the rerun
