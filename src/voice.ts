@@ -955,16 +955,24 @@ function squashesOf(known: ReadonlySet<string>): Set<string> {
   return s;
 }
 
+/** A possessive name with its "'s" taken off, squashed ("gims's" -> "gims"); '' when the name is not possessive. */
+function possessiveStem(name: string): string {
+  const bare = name.replace(/['’]s$/i, '');
+  return bare === name ? '' : squash(bare);
+}
+
 /**
  * A spelling the ear wrote for a name is taken only when it sounds like the name and could not be another word the
  * kit would read differently: listable, not the name itself, not another name the tour knows, and the same
- * soundKey as the name, two codes long at least.
+ * soundKey as the name, two codes long at least. One known name is let through: a possessive name's own stem, as
+ * the ear writes "gims's" ("GIMS'", "gims"), though GIMS is a name the tour knows (T-90, autoSQL stop 31). It still
+ * has to fit the key and carry no extra word.
  */
 export function spellingFits(name: string, spelling: string, known: ReadonlySet<string> = new Set()): boolean {
   if (!LISTABLE.test(name) || !LISTABLE.test(spelling)) return false;
   const n = squash(name), sp = squash(spelling);
   if (!n || !sp || n === sp) return false;
-  if (squashesOf(known).has(sp)) return false;
+  if (squashesOf(known).has(sp) && sp !== possessiveStem(name)) return false;
   const k = soundKey(name);
   if (k.length < 2 || k !== soundKey(spelling)) return false;
   // a word the key does not need is a word the ear added ("get a" for git): listed, it would let a take with an
@@ -1071,15 +1079,20 @@ class Spellings {
 /** One beat as voiced: the caption it was written from (and the original caption beat), and what is said. */
 interface SaidBeat { captions: string[]; said: string }
 
-/** The names a beat's captions say, in their spoken form as words, each found in what is said: [start, end) words. */
+/**
+ * The names a beat's captions say, in their spoken form as words, each found in what is said: [start, end) words.
+ * A name keeps its apostrophes ("gims's"), which the kit reads past, so spellingFits() can tell a possessive.
+ */
 function nameSpans(beat: SaidBeat, known: ReadonlySet<string>): { name: string; from: number; to: number }[] {
   const said = lowerWords(beat.said);
   const out: { name: string; from: number; to: number }[] = [];
   const seen = new Set<string>();
   for (const caption of beat.captions) {
     for (const n of namesIn(caption, known)) {
-      const words = saidWords(speakable(n));
-      const low = words.map((w) => w.toLowerCase());
+      // saidWords() with the apostrophes kept: the same words, one for one
+      const words = speakable(n).replace(/[’]/g, "'").replace(/-/g, ' ').replace(/[^A-Za-z0-9' ]/g, ' ')
+        .split(/\s+/).filter((w) => w.replace(/'/g, ''));
+      const low = words.map((w) => w.replace(/'/g, '').toLowerCase());
       const key = low.join(' ');
       if (!low.length || seen.has(key)) continue;
       seen.add(key);

@@ -522,3 +522,49 @@ describe('found in review (evidence/T-90/review.md)', () => {
     expect(sent[0]!.names!['picks pyrunner']).toContain('pix pyrunner');
   });
 });
+
+describe('a possessive name the ear hears as its stem (evidence/T-90/cause.md, fix 1: autoSQL stop 31)', () => {
+  // autoSQL stop 31 says "delegating to GIMS's own GimsIcon", spoken "gims's", and the ear wrote "GIMS'": a name-only
+  // failure, but "GIMS'" squashes to gims, and GIMS is a name the tour knows, so no spelling was kept and the beat
+  // went to the model
+  const known = new Set(['GIMS', "gims's"]);
+  const BEAT = "The icon is drawn by delegating to GIMS's own.";
+
+  it('"GIMS\'" is kept for "gims\'s" though GIMS is a known name, and the stop\'s script lists it', async () => {
+    expect(spellingFits("gims's", "GIMS'", known)).toBe(true);
+    expect(spellingFits("gims's", 'gims', known)).toBe(true);
+    const { r, cache, sent } = await voiceOne([BEAT], { "gims's": "GIMS'" }, known);
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    // kept as the kit reads it: "GIMS'" is the words "gims"
+    expect(spellingFiles(cache)).toEqual([{ name: "gims's", spellings: ['gims'] }]);
+    expect(sent.at(-1)!.names).toEqual({ "gims's": ['gims'] });
+  });
+
+  it('the guard: a spelling that is some other known name is still refused', () => {
+    expect(spellingFits("gims's", 'foo', new Set(['GIMS', 'Foo']))).toBe(false);
+    // one that fits the key, so only the known-name rule refuses it: "jims" sounds like gims's, and Jims is a name
+    expect(soundKey('jims')).toBe(soundKey("gims's"));
+    expect(spellingFits("gims's", 'jims')).toBe(true);
+    expect(spellingFits("gims's", 'jims', new Set(['GIMS', 'Jims']))).toBe(false);
+    // the stem is let through only for a possessive: "gims" for a name "gimss" is still the known name GIMS
+    expect(spellingFits('gimss', 'gims', new Set(['GIMS']))).toBe(false);
+    // and the stem still has to fit the key and carry no extra word
+    expect(spellingFits("gims's", 'gims a', new Set(['GIMS']))).toBe(false);
+  });
+
+  it('voicing: the ear hears "GIMS\' own", then takes the listed spelling: the stop speaks, no reword asked', async () => {
+    const log = path.join(fresh('log'), 'calls');
+    const asks: string[] = [];
+    const r = await voiceStops([[BEAT]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known,
+      reword: async (a) => { asks.push(...a.map((x) => x.caption)); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EARS: JSON.stringify([{ "gims's": "GIMS'" }, { "gims's": "GIMS'" }]) },
+    });
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(asks.length).toBe(0);
+    const calls = logged(log);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.docs[0]!.names).toBeUndefined();
+    expect(calls[1]!.docs[0]!.names).toEqual({ "gims's": ['gims'] });
+  });
+});
