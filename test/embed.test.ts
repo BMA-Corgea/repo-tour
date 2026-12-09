@@ -117,3 +117,19 @@ describe('T-77', () => {
     expect(embedJson('a<b')).toBe('"a\\u003cb"');
   });
 });
+
+describe('T-89', () => {
+  it('src/ defines embedJson once, in embed.ts (T-89)', () => {
+    const defines = /^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*embedJson\b|^\s*(?:export\s+)?(?:const|let|var)\s+embedJson\s*[:=]/m;
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.name.endsWith('.ts') && defines.test(fs.readFileSync(p, 'utf8'))) found.push(path.relative(SRC, p));
+      }
+    };
+    walk(SRC);
+    expect(found).toEqual(['embed.ts']);
+  });
+});
