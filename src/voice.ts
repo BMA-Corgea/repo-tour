@@ -1029,19 +1029,22 @@ class Spellings {
   private readonly mem = new Map<string, string[]>();               // squash -> spellings
   constructor(private readonly cacheDir: string, private readonly known: ReadonlySet<string>) {}
 
+  /**
+   * The spellings a name is listed with. They are remembered by squash, which two names can share ("gims's" and
+   * "GIMSS"), while what fits depends on the name as written (a possessive may be heard as its stem, a known name:
+   * spellingFits), so each read is held to this name's own fit.
+   */
   of(name: string): string[] {
+    return this.held(name).filter((sp) => spellingFits(name, sp, this.known));
+  }
+
+  /** The spellings remembered for a name's squash: kept from before and learned this run, each sounding like it. */
+  private held(name: string): string[] {
     const key = squash(name);
     if (!key) return [];
     let list = this.mem.get(key);
     if (!list) {
-      list = [];
-      try {
-        const doc = JSON.parse(fs.readFileSync(spellingsFile(this.cacheDir, name), 'utf8')) as { name?: unknown; spellings?: unknown };
-        if (typeof doc.name === 'string' && squash(doc.name) === key && Array.isArray(doc.spellings)) {
-          list = doc.spellings.filter((sp): sp is string => typeof sp === 'string' && spellingFits(name, sp, this.known))
-            .slice(0, SPELLINGS_PER_NAME);
-        }
-      } catch { /* none kept */ }
+      list = this.kept(name);
       this.mem.set(key, list);
     }
     return list;
@@ -1050,7 +1053,7 @@ class Spellings {
   /** Keep a spelling the ear wrote for a name: true when it fits (it is then used from this run on). */
   learn(name: string, spelling: string): boolean {
     if (!spellingFits(name, spelling, this.known)) return false;
-    const list = this.of(name);
+    const list = this.held(name);
     if (list.some((sp) => squash(sp) === squash(spelling))) return true;
     // the file is shared by every tour this cache voices: what it holds is kept, though this tour leaves out a
     // spelling that is one of its own names

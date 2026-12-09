@@ -541,6 +541,7 @@ describe('a possessive name the ear hears as its stem (evidence/T-90/cause.md, f
   });
 
   it('the guard: a spelling that is some other known name is still refused', () => {
+    // the case cause.md names; the sound key refuses it too (F against JMS), so the next lines are the real guard
     expect(spellingFits("gims's", 'foo', new Set(['GIMS', 'Foo']))).toBe(false);
     // one that fits the key, so only the known-name rule refuses it: "jims" sounds like gims's, and Jims is a name
     expect(soundKey('jims')).toBe(soundKey("gims's"));
@@ -548,8 +549,40 @@ describe('a possessive name the ear hears as its stem (evidence/T-90/cause.md, f
     expect(spellingFits("gims's", 'jims', new Set(['GIMS', 'Jims']))).toBe(false);
     // the stem is let through only for a possessive: "gims" for a name "gimss" is still the known name GIMS
     expect(spellingFits('gimss', 'gims', new Set(['GIMS']))).toBe(false);
-    // and the stem still has to fit the key and carry no extra word
-    expect(spellingFits("gims's", 'gims a', new Set(['GIMS']))).toBe(false);
+  });
+
+  it('the stem itself still has to fit the sound key and carry no extra word (review 4, finding 3)', () => {
+    expect(spellingFits("gimas's", 'gimas', new Set(['gimas']))).toBe(true);
+    expect(spellingFits("icon's", 'icon', new Set(['icon'])), 'IKNS against IKN').toBe(false);
+    expect(spellingFits("gimas's", 'gim a s', new Set(['gimas'])), 'an extra word').toBe(false);
+  });
+
+  it('a kept possessive spelling is read back on the next run: its first narrate call already lists it (finding 4)', async () => {
+    const first = await voiceOne([BEAT], { "gims's": "GIMS'" }, known);
+    expect(first.r.stops[0], 'the stop is captions only').not.toBeNull();
+    const again = await voiceOne(['It is delegating to GIMS\'s own icon.'], { "gims's": "GIMS'" }, known, first.cache);
+    expect(again.r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(again.sent[0]!.names).toEqual({ "gims's": ['gims'] });
+  });
+
+  it("the backtick form, `GIMS`'s: said \"GIMS 's\", one name of two words, heard \"GIMS'\", listed and voiced (finding 4)", async () => {
+    const { r, sent } = await voiceOne(['The icon is drawn by delegating to `GIMS`\'s own.'], { "GIMS 's": "GIMS'" }, known);
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(sent.at(-1)!.names).toEqual({ "GIMS 's": ['gims'] });
+  });
+
+  it('a name that squashes like a possessive but is not one does not borrow its stem spelling (finding 1)', async () => {
+    // "GIMSS" and "gims's" share one squash, gimss; "gims" fits the possessive only. Stop 1 fails on a plain word as
+    // well, so it is voiced again after stop 2 learned "gims": its list must not carry the possessive's spelling.
+    const log = path.join(fresh('log'), 'calls');
+    const r = await voiceStops([['The GIMSS table is unsayable here.'], [BEAT]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known,
+      reword: async (asks) => asks.map((a) => [{ caption: a.caption.replace('unsayable', 'sayable'), said: a.caption.replace('unsayable', 'sayable') }]),
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ "gims's": "GIMS'", GIMSS: 'GIMS' }) },
+    });
+    expect(r.stops[1], 'the possessive stop is captions only').not.toBeNull();
+    expect(r.stops[0], 'the GIMSS stop passed on the other name GIMS').toBeNull();
+    for (const s of scriptsSent(log)) if (s.beats.some((b) => /gimss/i.test(b))) expect(s.names?.GIMSS).toBeUndefined();
   });
 
   it('voicing: the ear hears "GIMS\' own", then takes the listed spelling: the stop speaks, no reword asked', async () => {
