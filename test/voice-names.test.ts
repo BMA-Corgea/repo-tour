@@ -696,6 +696,56 @@ describe('T-104: a short name the ear writes as another word is said as its lett
     expect(scriptsSent(log).every((s) => s.beats.every((b) => b === beat))).toBe(true);
   });
 
+  it('letters that fail alone cost no round: a stop with another failed beat asks for both in the first round, as before', async () => {
+    // review 1: the letters were once kept untested, so the beat waited out of the rounds until its stop was ready
+    const envBeat = 'The env folder loads the settings.';
+    const rowsBeat = 'The rows are read in order.';
+    const log = path.join(fresh('log'), 'calls');
+    const rounds: string[][] = [];
+    const r = await voiceStops([[envBeat, rowsBeat]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known,
+      onRewording: () => { rounds.push([]); },
+      reword: async (a) => { rounds.at(-1)!.push(...a.map((x) => x.caption)); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ env: 'end', rows: 'rose', 'E N V': 'E and V' }) },
+    });
+    expect(r.stops[0]).toBeNull();
+    expect(rounds[0]?.sort()).toEqual([envBeat, rowsBeat].sort());
+    // the letters were heard alone, once, and the model is told
+    const sent = scriptsSent(log);
+    expect(sent.filter((s) => s.beats.length === 1 && s.beats[0] === 'The E N V folder loads the settings.')).toHaveLength(1);
+  });
+
+  it('letters found only on a later take (picks listed first, then env missed) still speak with no ask', async () => {
+    const cache = fresh('cache');
+    const log = path.join(fresh('log'), 'calls');
+    const asks: RewordAsk[] = [];
+    const r = await voiceStops([[BEAT, BEAT2]], {
+      cacheDir: cache, narrate: FAKE, names: known,
+      reword: async (a) => { asks.push(...a); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EARS: JSON.stringify([{ picks: 'PICS' }, EAR]) },
+    });
+    expect(r.stops[0]?.said).toEqual([LETTERED, BEAT2]);
+    expect(asks).toHaveLength(0);
+    const sent = scriptsSent(log);
+    expect(sent[0]!.names).toBeUndefined();                                 // the first take, plain
+    expect(sent[1]!.beats[0]).toBe(BEAT);                                   // then with picks listed, env missed
+    expect(sent.at(-1)!.beats[0]).toBe(LETTERED);
+  });
+
+  it('not lettered: a name heard as its own plural or singular ("tests" as "test") goes to the model, as before', async () => {
+    const beat = 'The tests folder checks the loader.';
+    const log = path.join(fresh('log'), 'calls');
+    const asks: string[] = [];
+    const r = await voiceStops([[beat]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: new Set([...known, 'tests']),
+      reword: async (a) => { asks.push(...a.map((x) => x.caption)); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ tests: 'test' }) },
+    });
+    expect(r.stops[0]).toBeNull();
+    expect(asks).toContain(beat);
+    expect(scriptsSent(log).every((s) => s.beats.every((b) => b === beat))).toBe(true);
+  });
+
   it('a beat that passes on its first take is said and cached exactly as before: one call, the plain key, no rewording kept', async () => {
     const cache = fresh('cache');
     const { r, calls, asks } = await stop10(cache, {});

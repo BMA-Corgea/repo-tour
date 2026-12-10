@@ -1232,8 +1232,9 @@ const LETTERS_MAX = 5;
  * What a failed beat says instead, with no model: each short name the ear wrote as another word said as its letters
  * (the caption keeps the name as written, as a model's rewording that says "K W" for `Kw` does). Only when every
  * place the beat failed is a name, and each name either has its spelling listed now or is a short name of letters
- * alone whose misheard form does not fit it (fits: a sound-alike the list is for); otherwise null, and the beat
- * goes to the model as before. A name heard right, or listed, is said as before.
+ * alone whose misheard form does not fit it (fits: a sound-alike the list is for), and not only its plural or
+ * singular ("tests" heard "test", a slip a rewording mends better than letters); otherwise null, and the beat goes to
+ * the model as before. A name heard right, or listed, is said as before.
  */
 function sayLetters(said: string, misses: NameMiss[] | null): string | null {
   if (!misses?.length) return null;
@@ -1244,6 +1245,8 @@ function sayLetters(said: string, misses: NameMiss[] | null): string | null {
   const edits: { from: number; to: number; text: string }[] = [];
   for (const m of letter) {
     if (m.fits || m.to - m.from !== 1) return null;
+    const stem = (x: string): string => x.toLowerCase().replace(/(?<=[a-z]{2})e?s$/, '');
+    if (stem(m.heard) === stem(m.name)) return null;
     const w = words[m.from];
     if (!w || !new RegExp(`^[A-Za-z]{2,${LETTERS_MAX}}$`).test(w[0])) return null;
     edits.push({ from: w.index!, to: w.index! + w[0].length, text: w[0].toUpperCase().split('').join(' ') });
@@ -1416,8 +1419,8 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   const explainedId = (i: number, said: string): string => `${i}\n${said}`;
   /** stops whose listed-name beats were held back from one reword round already */
   const heldOnce = new Set<number>();
-  /** a failed beat was given its names said as letters since the stops were last voiced again (T-104) */
-  let lettered = false;
+  /** T-104: failed beats given their names said as letters, not yet heard alone: caption beat -> that saying */
+  const untried = new Map<string, Reword>();
 
   // each beat's caption and spoken form: a rewording kept from before, else the caption and speakable()
   const chosen = new Map<string, Reword>();                         // caption beat -> rewording, this run
@@ -1496,11 +1499,11 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
           const misses = heard ? learnSpellings(beat, heard, spellings, known) : null;
           if (misses?.length && misses.every((m) => m.listed)) { explained.add(explainedId(i, said)); return; }
           explained.delete(explainedId(i, said));
-          // T-104: a short name the ear wrote as another word is said as its letters, the caption as it was; tried
-          // like a model's rewording, and kept as one when its stop is heard right
+          // T-104: a short name the ear wrote as another word is said as its letters, the caption as it was; heard
+          // alone first like a model's rewording (hearLetters), and kept as one when its stop is heard right
           const letters = sayLetters(said, misses);
           const plan = letters && !list.some((t) => t.said === letters) ? acceptReword(orig, { caption: beat.captions[0], said: letters }, known) : null;
-          if (plan) { chosen.set(orig, plan); lettered = true; }
+          if (plan) untried.set(orig, plan);
         });
       }
     }
@@ -1533,14 +1536,48 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   };
 
   /**
-   * voiceAgain(), then again while a beat that failed was given letters to say (T-104), so a stop that needs only
-   * letters speaks with no model round. It ends: each time, one more name of a beat is said as letters, or nothing is.
+   * T-104: each beat given letters to say is heard alone, in one batch, as a model's candidate is: heard right, it is
+   * chosen (so its stop is ready, and the rounds never ask for it); heard wrong, it is one more way tried, which the
+   * model is told, and the beat is asked for in the next round as before.
+   */
+  const hearLetters = async (): Promise<void> => {
+    if (!untried.size) return;
+    const one = (orig: string, c: Reword): SaidBeat => ({ captions: [c.caption, orig], said: c.said });
+    const jobs = new Map<string, Job>();
+    const keyOf = new Map<string, string>();
+    for (const [orig, c] of untried) {
+      const names = listFor([one(orig, c)], spellings, known);
+      const script: VoiceScript = { voice: VOICE, speed: SPEED, beats: [c.said], ...(names ? { names } : {}) };
+      const key = voiceKey(script, kit);
+      keyOf.set(orig, key);
+      jobs.set(key, { script, captions: [c.caption] });
+    }
+    const t = await runBatch(narrate, opts.cacheDir, jobs, env, false);
+    const letters = [...untried];
+    untried.clear();
+    if (t.cannot) { r.cannot = t.cannot; return; }
+    for (const [orig, c] of letters) {
+      const key = keyOf.get(orig)!;
+      if (t.voiced.has(key)) { chosen.set(orig, c); continue; }
+      const list = tried.get(orig) ?? [];
+      const heard = t.failed.get(key)?.heard.get(1) ?? '';
+      if (!list.some((x) => x.said === c.said)) list.push({ said: c.said, heard });
+      tried.set(orig, list);
+      if (heard) learnSpellings(one(orig, c), heard, spellings, known);   // used from the next voicing on
+    }
+  };
+
+  /**
+   * The letters heard alone, then voiceAgain(), and again while a beat that failed in its stop was given letters to
+   * say (T-104), so a stop that needs only letters speaks with no model round. It ends: each time, one more name of a
+   * beat is said as letters (never the same saying twice: each is a way tried), or none is.
    */
   const settle = async (): Promise<void> => {
     do {
-      lettered = false;
+      await hearLetters();
+      if (r.cannot) return;
       await voiceAgain();
-    } while (lettered && !r.cannot);
+    } while (untried.size && !r.cannot);
   };
 
   await voice(todo);
