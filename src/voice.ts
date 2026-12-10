@@ -1167,15 +1167,20 @@ function innerSpellings(
   return out.filter((o) => squash(o) !== squash(outer.name)).slice(0, INNER_SPELLINGS);
 }
 
+/** A name a failed beat said that the ear wrote another way: its said words [from, to), and what fits. */
+interface NameMiss { name: string; from: number; to: number; heard: string; fits: boolean; listed: boolean }
+
 /**
  * Learn from one failed beat. The words said and heard are lined up (the longest run in common); each stretch where
  * they differ must lie inside one name the beat says (the longest that holds it), with the words either side of
  * that name heard right, and what the ear wrote over the whole name is then a spelling of it, kept if it fits.
- * Returns true when every difference was a name whose spelling is now listed: the beat would pass with its list.
+ * Returns each name missed (`listed`: its spelling is now in its list), or null when a stretch lies outside a name,
+ * or at a name whose neighbours were heard wrong: a plain word the ear got wrong, which no list or letters can fix.
+ * Every missed name is `listed` when the beat would pass with its list.
  */
-function learnSpellings(beat: SaidBeat, heard: string, spellings: Spellings, known: ReadonlySet<string>): boolean {
+function learnSpellings(beat: SaidBeat, heard: string, spellings: Spellings, known: ReadonlySet<string>): NameMiss[] | null {
   const s = lowerWords(beat.said), h = lowerWords(heard);
-  if (!s.length || !h.length) return false;
+  if (!s.length || !h.length) return null;
   // the longest run in common, and each said word's place in what was heard (-1: not heard as itself)
   const L: number[][] = Array.from({ length: s.length + 1 }, () => new Array<number>(h.length + 1).fill(0));
   for (let i = s.length - 1; i >= 0; i--) {
@@ -1192,26 +1197,60 @@ function learnSpellings(beat: SaidBeat, heard: string, spellings: Spellings, kno
     else i++;
   }
   close();
-  if (!diffs.length) return false;
+  if (!diffs.length) return null;
   const spans = nameSpans(beat, known);
   const done = new Set<string>();
-  let all = true;
+  const misses: NameMiss[] = [];
+  let plain = false;
   for (const d of diffs) {
     // a stretch with no said words (the ear added some) must fall inside a name, not at its edge
     const inside = spans.filter((sp) => (d.from === d.to ? sp.from < d.from && d.from < sp.to : sp.from <= d.from && d.to <= sp.to));
     const span = inside.sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
-    if (!span) { all = false; continue; }
+    if (!span) { plain = true; continue; }
     const before = span.from === 0 || at[span.from - 1]! >= 0;
     const after = span.to === s.length || at[span.to]! >= 0;
-    if (!before || !after) { all = false; continue; }
+    if (!before || !after) { plain = true; continue; }
     const id = `${span.from}:${span.to}`;
     if (done.has(id)) continue;
     done.add(id);
     const hFrom = span.from === 0 ? 0 : at[span.from - 1]! + 1;
     const hTo = span.to === s.length ? h.length : at[span.to]!;
-    if (!spellings.learn(span.name, h.slice(hFrom, hTo).join(' '))) all = false;
+    const wrote = h.slice(hFrom, hTo).join(' ');
+    misses.push({ ...span, heard: wrote, fits: spellingFits(span.name, wrote, known), listed: spellings.learn(span.name, wrote) });
   }
-  return all;
+  return plain ? null : misses;
+}
+
+/**
+ * T-104. The longest name said as its letters. A short code name the ear writes as another word ("env" heard "end",
+ * autoSQL stop 10) can never be listed: the word does not sound like the name, and the sound key rightly refuses it.
+ * Said as its letters ("E N V"), the ear writes it back as the name ("ENV"), which the kit's check reads as "env".
+ */
+const LETTERS_MAX = 5;
+
+/**
+ * What a failed beat says instead, with no model: each short name the ear wrote as another word said as its letters
+ * (the caption keeps the name as written, as a model's rewording that says "K W" for `Kw` does). Only when every
+ * place the beat failed is a name, and each name either has its spelling listed now or is a short name of letters
+ * alone whose misheard form does not fit it (fits: a sound-alike the list is for); otherwise null, and the beat
+ * goes to the model as before. A name heard right, or listed, is said as before.
+ */
+function sayLetters(said: string, misses: NameMiss[] | null): string | null {
+  if (!misses?.length) return null;
+  const letter = misses.filter((m) => !m.listed);
+  if (!letter.length) return null;
+  // the words of `said` where saidWords() and lowerWords() find them, so a span's words are these, one for one
+  const words = [...said.matchAll(/[A-Za-z0-9'’]+/g)].filter((m) => /[A-Za-z0-9]/.test(m[0]));
+  const edits: { from: number; to: number; text: string }[] = [];
+  for (const m of letter) {
+    if (m.fits || m.to - m.from !== 1) return null;
+    const w = words[m.from];
+    if (!w || !new RegExp(`^[A-Za-z]{2,${LETTERS_MAX}}$`).test(w[0])) return null;
+    edits.push({ from: w.index!, to: w.index! + w[0].length, text: w[0].toUpperCase().split('').join(' ') });
+  }
+  let out = said;
+  for (const e of edits.sort((a, b) => b.from - a.from)) out = out.slice(0, e.from) + e.text + out.slice(e.to);
+  return out;
 }
 
 // ------------------------------------------------------------------ voicing a tour
@@ -1377,6 +1416,8 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   const explainedId = (i: number, said: string): string => `${i}\n${said}`;
   /** stops whose listed-name beats were held back from one reword round already */
   const heldOnce = new Set<number>();
+  /** a failed beat was given its names said as letters since the stops were last voiced again (T-104) */
+  let lettered = false;
 
   // each beat's caption and spoken form: a rewording kept from before, else the caption and speakable()
   const chosen = new Map<string, Reword>();                         // caption beat -> rewording, this run
@@ -1452,8 +1493,14 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
           tried.set(orig, list);
           // what the ear wrote over a name is a spelling of it, when it sounds like the name
           const beat = { captions: [j.stopCaptions[k]![n - 1] ?? orig, orig], said };
-          if (heard && learnSpellings(beat, heard, spellings, known)) explained.add(explainedId(i, said));
-          else explained.delete(explainedId(i, said));
+          const misses = heard ? learnSpellings(beat, heard, spellings, known) : null;
+          if (misses?.length && misses.every((m) => m.listed)) { explained.add(explainedId(i, said)); return; }
+          explained.delete(explainedId(i, said));
+          // T-104: a short name the ear wrote as another word is said as its letters, the caption as it was; tried
+          // like a model's rewording, and kept as one when its stop is heard right
+          const letters = sayLetters(said, misses);
+          const plan = letters && !list.some((t) => t.said === letters) ? acceptReword(orig, { caption: beat.captions[0], said: letters }, known) : null;
+          if (plan) { chosen.set(orig, plan); lettered = true; }
         });
       }
     }
@@ -1485,8 +1532,19 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
     if (again.size) await voice(again);
   };
 
+  /**
+   * voiceAgain(), then again while a beat that failed was given letters to say (T-104), so a stop that needs only
+   * letters speaks with no model round. It ends: each time, one more name of a beat is said as letters, or nothing is.
+   */
+  const settle = async (): Promise<void> => {
+    do {
+      lettered = false;
+      await voiceAgain();
+    } while (lettered && !r.cannot);
+  };
+
   await voice(todo);
-  if (!r.cannot) await voiceAgain();
+  if (!r.cannot) await settle();
 
   // a stop whose name beat was held back gets one round more, for that stop only, so the hold costs it no model round
   const lastRound = (): number => REWORD_ROUNDS + (heldOnce.size ? 1 : 0);
@@ -1518,7 +1576,7 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
     }
     if (!asks.length) {
       if (!held) break;
-      await voiceAgain();                                             // the list held back for: tried now
+      await settle();                                                 // the list held back for: tried now
       continue;
     }
     opts.onRewording?.(asks.length, round);
@@ -1573,7 +1631,7 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
       }
     });
 
-    await voiceAgain();
+    await settle();
   }
 
   r.rejected = [...rejected.keys()].map((i) => i + 1).sort((a, b) => a - b);

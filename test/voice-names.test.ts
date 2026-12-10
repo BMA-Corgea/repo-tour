@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   voiceStops, knownNames, soundKey, spellingFits, namesList, voiceRecord, savedTourServes, type Reworder, type VoiceResult,
-  REWORD_ROUNDS, type Reword,
+  REWORD_ROUNDS, type Reword, type RewordAsk, speakable, voiceKey, VOICE, SPEED,
 } from '../src/voice.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -107,7 +107,8 @@ describe('what never goes in a list', () => {
   it('a name heard as a word that does not sound like it ("env" as "end"): no list, and no spelling kept', async () => {
     const known = knownNames({ toured: ['env/load.py'], all: ['env/load.py'], symbols: [] });
     const { r, cache, sent } = await voiceOne(['The env folder loads the settings.'], { env: 'end' }, known);
-    expect(r.stops[0]).toBeNull();
+    // T-104: the stop speaks, with env said as its letters; still no list and no spelling
+    expect(r.stops[0]?.said).toEqual(['The E N V folder loads the settings.']);
     expect(sent.every((s) => s.names === undefined), JSON.stringify(sent)).toBe(true);
     expect(fs.existsSync(path.join(cache, 'names')) ? fs.readdirSync(path.join(cache, 'names')) : []).toEqual([]);
   });
@@ -599,5 +600,110 @@ describe('a possessive name the ear hears as its stem (evidence/T-90/cause.md, f
     expect(calls).toHaveLength(2);
     expect(calls[0]!.docs[0]!.names).toBeUndefined();
     expect(calls[1]!.docs[0]!.names).toEqual({ "gims's": ['gims'] });
+  });
+});
+
+describe('T-104: a short name the ear writes as another word is said as its letters (autoSQL stop 10)', () => {
+  // autoSQL stop 10 says "imports the picks engine's env and Records", and the ear wrote "imports the PICS engine's
+  // end and records" on every take. "PICS" is a spelling of picks; "end" is another word, which the sound key refuses
+  // as a spelling of env (ENT against ENF), so the beat went to the model, whose draws failed. The caption keeps env;
+  // the voice now says it "E N V", with no model ask.
+  const known = new Set(['picks', 'env', 'Records', 'demo']);
+  const BEAT = "Sets up the repo path and imports the picks engine's env and Records so the demo can act as the engine's host,";
+  const BEAT2 = 'regardless of which of the 24 importing files runs first.';
+  const LETTERED = "Sets up the repo path and imports the picks engine's E N V and Records so the demo can act as the engine's host,";
+  const EAR = { picks: 'PICS', env: 'end' };
+
+  async function stop10(cache: string, ear: Record<string, string> = EAR) {
+    const log = path.join(fresh('log'), 'calls');
+    const asks: RewordAsk[] = [];
+    const r = await voiceStops([[BEAT, BEAT2]], {
+      cacheDir: cache, narrate: FAKE, names: known,
+      reword: async (a) => { asks.push(...a); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify(ear) },
+    });
+    return { r, asks, calls: logged(log), sent: scriptsSent(log) };
+  }
+
+  it('an ear that hears env as "end" on every plain take: the stop is voiced, env stays on screen, no reword asked', async () => {
+    const cache = fresh('cache');
+    const { r, asks, sent } = await stop10(cache);
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(r.stops[0]!.captions).toEqual([BEAT, BEAT2]);                 // the screen shows env, as written
+    expect(r.stops[0]!.said).toEqual([LETTERED, BEAT2]);                 // the voice says its letters
+    expect(asks).toHaveLength(0);
+    // every plain take said env, and failed; the lettered one passed with picks listed as the ear wrote it
+    expect(sent[0]!.beats[0]).toBe(BEAT);
+    expect(sent.at(-1)!.beats[0]).toBe(LETTERED);
+    expect(sent.at(-1)!.names).toEqual({ picks: ['pics'] });                 // kept as the kit reads it
+    // the guard holds: end is never a spelling of env, here or in the cache
+    expect(spellingFits('env', 'end', known)).toBe(false);
+    for (const f of spellingFiles(cache)) expect(f.name.toLowerCase(), JSON.stringify(f)).not.toBe('env');
+    expect(sent.every((s) => !s.names || !('env' in s.names)), JSON.stringify(sent)).toBe(true);
+  });
+
+  it('kept like a rewording: a re-run says the letters again from the cache, with no narrate call and no ask', async () => {
+    const cache = fresh('cache');
+    expect((await stop10(cache)).r.stops[0]).not.toBeNull();
+    const again = await stop10(cache);
+    expect(again.r.stops[0]?.said).toEqual([LETTERED, BEAT2]);
+    expect(again.r.fromCache).toBe(1);
+    expect(again.calls).toHaveLength(0);
+    expect(again.asks).toHaveLength(0);
+  });
+
+  it('when the letters are misheard too, the beat goes to the model as before, which is told both takes', async () => {
+    const { r, asks } = await stop10(fresh('cache'), { ...EAR, 'E N V': 'E and V' });
+    expect(r.stops[0]).toBeNull();
+    expect(asks.length).toBeGreaterThan(0);
+    expect(asks[0]!.caption).toBe(BEAT);
+    expect(asks[0]!.tried.map((t) => t.said)).toEqual([BEAT, LETTERED]);
+  });
+
+  it('the guard: the sound key and spelling rules are as strict as before', () => {
+    expect(soundKey('env')).toBe('ENF');
+    expect(soundKey('end')).toBe('ENT');
+    expect(spellingFits('env', 'end')).toBe(false);
+    expect(spellingFits('env', 'end', known)).toBe(false);
+    expect(spellingFits('picks', 'PICS', known)).toBe(true);
+  });
+
+  it('not lettered: a plain word missed in the same beat sends the beat to the model, as before', async () => {
+    const plain = 'The env folder rows are read in order.';
+    const log = path.join(fresh('log'), 'calls');
+    const asks: string[] = [];
+    const r = await voiceStops([[plain]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known,
+      reword: async (a) => { asks.push(...a.map((x) => x.caption)); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ env: 'end', rows: 'rose' }) },
+    });
+    expect(r.stops[0]).toBeNull();
+    expect(asks).toContain(plain);
+    expect(scriptsSent(log).every((s) => s.beats.every((b) => !/E N V/.test(b)))).toBe(true);
+  });
+
+  it('not lettered: a longer name heard as another word ("Records" as "recorder") goes to the model, as before', async () => {
+    const beat = 'It reads the Records table.';
+    const log = path.join(fresh('log'), 'calls');
+    const asks: string[] = [];
+    const r = await voiceStops([[beat]], {
+      cacheDir: fresh('cache'), narrate: FAKE, names: known,
+      reword: async (a) => { asks.push(...a.map((x) => x.caption)); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify({ Records: 'recorder' }) },
+    });
+    expect(r.stops[0]).toBeNull();
+    expect(asks).toContain(beat);
+    expect(scriptsSent(log).every((s) => s.beats.every((b) => b === beat))).toBe(true);
+  });
+
+  it('a beat that passes on its first take is said and cached exactly as before: one call, the plain key, no rewording kept', async () => {
+    const cache = fresh('cache');
+    const { r, calls, asks } = await stop10(cache, {});
+    expect(r.stops[0]?.said).toEqual([speakable(BEAT), speakable(BEAT2)]);
+    expect(calls).toHaveLength(1);
+    expect(asks).toHaveLength(0);
+    const kit = createHash('sha256').update(fs.readFileSync(FAKE)).digest('hex');
+    expect(r.stops[0]!.key).toBe(voiceKey({ voice: VOICE, speed: SPEED, beats: [speakable(BEAT), speakable(BEAT2)] }, kit));
+    expect(fs.existsSync(path.join(cache, 'reword'))).toBe(false);
   });
 });
