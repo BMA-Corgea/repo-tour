@@ -606,8 +606,8 @@ export function knownNames(from: { toured: Iterable<string>; all: Iterable<strin
     if (top.length > 1) add(top[0]!);
     const stem = (top.at(-1) ?? '').replace(/\.[^.]*$/, '').toLowerCase();
     if (top.length < 2 || !new RegExp(`^[a-z]{2,${LETTERS_MAX}}$`).test(stem)) continue;
-    const folders = top.slice(0, -1).map(lowerWords).filter((w) => w.length);
-    words.set(stem, [...(words.get(stem) ?? []), ...folders]);
+    const folder = lowerWords(top.at(-2)!);
+    if (folder.length) words.set(stem, [...(words.get(stem) ?? []), folder]);
   }
   for (const y of from.symbols) if (/[^a-z]/.test(y)) add(y);
   // every tour is of a git repository, pinned to a commit, and says so ("the git head"): git is a name in all of them
@@ -618,16 +618,19 @@ export function knownNames(from: { toured: Iterable<string>; all: Iterable<strin
 }
 
 /**
- * T-104. The short words a tour's repo names a file by (`env` for picks/env.py), each with the words of the folders
- * that file is in, kept beside the names knownNames() returns, for the letters only. A beat that says one where it
- * also says one of its folders ("the picks engine's env"), and fails only because the ear wrote it as a word that
- * does not sound like it, may say it as its letters. A file at the repo's top has no folder, and a word said with
- * none of its folders is a plain word ("a validation gate", "an exact diff"): both go to the model as before. They
+ * T-104. The short words a tour's repo names a file by (`env` for picks/env.py), each with the words of the folder
+ * that file is in, kept beside the names knownNames() returns, for the letters only. A beat that says one just after
+ * its file's own folder ("the picks engine's env": the folder ends at most LETTERS_NEAR words before it), and fails
+ * only because the ear wrote it as a word that does not sound like it, may say it as its letters. A file at the
+ * repo's top has no folder; a word said far from its folder, or after only a folder further up, or after none, is a
+ * plain word ("a validation gate", "an exact diff"): each goes to the model as before. They
  * are not names: no list, no spelling, no rewording rule ever sees them. (Words, not names, because a tour that
  * never visits picks/env.py would otherwise make "env", and "gate", "group" or "view", names every rewording must
  * keep.)
  */
 const LETTER_WORDS = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string[][]>>();
+/** How far before a file word its folder may end: "picks engine's env" is 2. */
+const LETTERS_NEAR = 3;
 
 const GIT = 'git';
 
@@ -1195,7 +1198,7 @@ interface NameMiss { name: string; from: number; to: number; heard: string; fits
  * Returns each name missed (`listed`: its spelling is now in its list), or null when a stretch lies outside a name,
  * or at a name whose neighbours were heard wrong: a plain word the ear got wrong, which no list or letters can fix.
  * Every missed name is `listed` when the beat would pass with its list. A one-word stretch outside a name, at one of
- * `words` (a short word the repo names a file by, T-104) where the beat also says one of that file's folders, is a
+ * `words` (a short word the repo names a file by, T-104) said just after that file's own folder, is a
  * miss too (`word`), for the letters only: nothing is learned from it.
  */
 function learnSpellings(
@@ -1230,10 +1233,16 @@ function learnSpellings(
     const inside = spans.filter((sp) => (d.from === d.to ? sp.from < d.from && d.from < sp.to : sp.from <= d.from && d.to <= sp.to));
     const span = inside.sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
     if (!span) {
-      // a file word said with one of its folders (the words either side of a stretch are heard right, as lined up)
+      // a file word said just after its own folder (the words either side of a stretch are heard right, as lined up)
       const word = d.to - d.from === 1 ? s[d.from]! : '';
-      const said = new Set(s);
-      if (words.get(word)?.some((folder) => folder.every((w) => said.has(w)))) {
+      const after = (folder: string[]): boolean => {
+        for (let end = d.from - 1; end >= Math.max(0, d.from - LETTERS_NEAR); end--) {
+          const k = end - folder.length + 1;
+          if (k >= 0 && folder.every((w, n) => s[k + n] === w)) return true;
+        }
+        return false;
+      };
+      if (words.get(word)?.some(after)) {
         const wrote = h.slice(d.from === 0 ? 0 : at[d.from - 1]! + 1, d.to === s.length ? h.length : at[d.to]!).join(' ');
         if (wrote) {
           misses.push({ name: word, from: d.from, to: d.to, heard: wrote, fits: spellingFits(word, wrote, known), listed: false, word: true });

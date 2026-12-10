@@ -704,7 +704,10 @@ describe('T-104: a short name the ear writes as another word is said as its lett
   {
     const names = knownNames({
       toured: ['demo/picks_host.py'],
-      all: ['picks/env.py', 'picks/records.py', 'picks/gate.py', 'picks/times.py', 'start.sh', 'docs/exact.md'],
+      all: [
+        'picks/env.py', 'picks/records.py', 'picks/gate.py', 'picks/times.py', 'start.sh', 'docs/exact.md',
+        'picks/pyrunner/order.py', 'demo/vendor/tour/tour.js', 'demo/seed.py', 'picks/time.py', 'picks/box.py',
+      ],
       symbols: [],
     });
     const cases: [string, string, Record<string, string>][] = [
@@ -715,6 +718,12 @@ describe('T-104: a short name the ear writes as another word is said as its lett
       ['a file at the top of the repo', 'The picks start is slow.', { start: 'stark' }],
       ['its plural heard as its singular', 'The picks times are read.', { times: 'time' }],
       ['a folder the beat does not say', 'The picks engine does an exact diff.', { exact: 'exit' }],
+      // review 2, second look: only the file's own folder, said just before the word
+      ['only a folder further up is said', 'The picks engine keeps the order of rows.', { order: 'older' }],
+      ['the folder is the word itself (tour/tour.js)', 'The tour picked a path through it.', { tour: 'tool' }],
+      ['its folder is said far before it', 'The demo server reads the rows it was given from the seed.', { seed: 'sea' }],
+      ['its singular heard as its plural', 'The picks time is read.', { time: 'times' }],
+      ['its singular heard as its plural in -es', 'The picks box is read.', { box: 'boxes' }],
     ];
     for (const [what, beat, ear] of cases) it(`a file word is for the letters only, said with its folder; not when ${what}: the model is asked, as before`, async () => {
       const asks: string[] = [];
