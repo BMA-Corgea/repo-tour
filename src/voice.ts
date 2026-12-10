@@ -600,12 +600,14 @@ export function knownNames(from: { toured: Iterable<string>; all: Iterable<strin
       if (stem && stem !== seg) add(stem);
     }
   }
-  const words = new Set<string>();
+  const words = new Map<string, string[][]>();
   for (const f of from.all) {
     const top = f.split('/').filter(Boolean);
     if (top.length > 1) add(top[0]!);
     const stem = (top.at(-1) ?? '').replace(/\.[^.]*$/, '').toLowerCase();
-    if (new RegExp(`^[a-z]{2,${LETTERS_MAX}}$`).test(stem)) words.add(stem);
+    if (top.length < 2 || !new RegExp(`^[a-z]{2,${LETTERS_MAX}}$`).test(stem)) continue;
+    const folders = top.slice(0, -1).map(lowerWords).filter((w) => w.length);
+    words.set(stem, [...(words.get(stem) ?? []), ...folders]);
   }
   for (const y of from.symbols) if (/[^a-z]/.test(y)) add(y);
   // every tour is of a git repository, pinned to a commit, and says so ("the git head"): git is a name in all of them
@@ -616,13 +618,16 @@ export function knownNames(from: { toured: Iterable<string>; all: Iterable<strin
 }
 
 /**
- * T-104. The short words a tour's repo names a file by (`env` for picks/env.py), kept beside the names knownNames()
- * returns, for the letters only: a beat that says one, and fails only because the ear wrote it as another word, may
- * say it as its letters. They are not names: no list, no spelling, no rewording rule ever sees them. (Words, not
- * names, because a tour that never visits picks/env.py would otherwise make "env", and "gate", "group" or "view",
- * names every rewording must keep.)
+ * T-104. The short words a tour's repo names a file by (`env` for picks/env.py), each with the words of the folders
+ * that file is in, kept beside the names knownNames() returns, for the letters only. A beat that says one where it
+ * also says one of its folders ("the picks engine's env"), and fails only because the ear wrote it as a word that
+ * does not sound like it, may say it as its letters. A file at the repo's top has no folder, and a word said with
+ * none of its folders is a plain word ("a validation gate", "an exact diff"): both go to the model as before. They
+ * are not names: no list, no spelling, no rewording rule ever sees them. (Words, not names, because a tour that
+ * never visits picks/env.py would otherwise make "env", and "gate", "group" or "view", names every rewording must
+ * keep.)
  */
-const LETTER_WORDS = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>();
+const LETTER_WORDS = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, string[][]>>();
 
 const GIT = 'git';
 
@@ -1190,11 +1195,12 @@ interface NameMiss { name: string; from: number; to: number; heard: string; fits
  * Returns each name missed (`listed`: its spelling is now in its list), or null when a stretch lies outside a name,
  * or at a name whose neighbours were heard wrong: a plain word the ear got wrong, which no list or letters can fix.
  * Every missed name is `listed` when the beat would pass with its list. A one-word stretch outside a name, at one of
- * `words` (a short word the repo names a file by, T-104) with both neighbours heard right, is a miss too (`word`),
- * for the letters only: nothing is learned from it.
+ * `words` (a short word the repo names a file by, T-104) where the beat also says one of that file's folders, is a
+ * miss too (`word`), for the letters only: nothing is learned from it.
  */
 function learnSpellings(
-  beat: SaidBeat, heard: string, spellings: Spellings, known: ReadonlySet<string>, words: ReadonlySet<string> = new Set(),
+  beat: SaidBeat, heard: string, spellings: Spellings, known: ReadonlySet<string>,
+  words: ReadonlyMap<string, string[][]> = new Map(),
 ): NameMiss[] | null {
   const s = lowerWords(beat.said), h = lowerWords(heard);
   if (!s.length || !h.length) return null;
@@ -1224,10 +1230,15 @@ function learnSpellings(
     const inside = spans.filter((sp) => (d.from === d.to ? sp.from < d.from && d.from < sp.to : sp.from <= d.from && d.to <= sp.to));
     const span = inside.sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
     if (!span) {
-      const heardRight = (k: number): boolean => k < 0 || k >= s.length || at[k]! >= 0;
-      if (d.to - d.from === 1 && words.has(s[d.from]!) && heardRight(d.from - 1) && heardRight(d.to)) {
+      // a file word said with one of its folders (the words either side of a stretch are heard right, as lined up)
+      const word = d.to - d.from === 1 ? s[d.from]! : '';
+      const said = new Set(s);
+      if (words.get(word)?.some((folder) => folder.every((w) => said.has(w)))) {
         const wrote = h.slice(d.from === 0 ? 0 : at[d.from - 1]! + 1, d.to === s.length ? h.length : at[d.to]!).join(' ');
-        if (wrote) { misses.push({ name: s[d.from]!, from: d.from, to: d.to, heard: wrote, fits: false, listed: false, word: true }); continue; }
+        if (wrote) {
+          misses.push({ name: word, from: d.from, to: d.to, heard: wrote, fits: spellingFits(word, wrote, known), listed: false, word: true });
+          continue;
+        }
       }
       plain = true;
       continue;
@@ -1258,7 +1269,9 @@ const LETTERS_MAX = 5;
  * (the caption keeps the name as written, as a model's rewording that says "K W" for `Kw` does). Only when every
  * place the beat failed is a name, and each name either has its spelling listed now or is a short name of letters
  * alone whose misheard form does not fit it (fits: a sound-alike the list is for), and not only its plural or
- * singular ("tests" heard "test", a slip a rewording mends better than letters); otherwise null, and the beat goes to
+ * singular ("tests" heard "test", "times" heard "time": a slip a rewording mends better than letters). A file word
+ * (T-104) is held to the same: a misheard form that sounds like it ("gate" heard "gait") goes to the model, though no
+ * list can take it. Otherwise null, and the beat goes to
  * the model as before. A name heard right, or listed, is said as before.
  */
 function sayLetters(said: string, misses: NameMiss[] | null): string | null {
@@ -1270,8 +1283,8 @@ function sayLetters(said: string, misses: NameMiss[] | null): string | null {
   const edits: { from: number; to: number; text: string }[] = [];
   for (const m of letter) {
     if (m.fits || m.to - m.from !== 1) return null;
-    const stem = (x: string): string => x.toLowerCase().replace(/(?<=[a-z]{2})e?s$/, '');
-    if (stem(m.heard) === stem(m.name)) return null;
+    const [a, b] = [m.heard.toLowerCase(), m.name.toLowerCase()];
+    if ([a + 's', a + 'es'].includes(b) || [b + 's', b + 'es'].includes(a)) return null;
     const w = words[m.from];
     if (!w || !new RegExp(`^[A-Za-z]{2,${LETTERS_MAX}}$`).test(w[0])) return null;
     edits.push({ from: w.index!, to: w.index! + w[0].length, text: w[0].toUpperCase().split('').join(' ') });
@@ -1438,7 +1451,7 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   }
   const env = opts.env ?? {};
   const known = opts.names ?? new Set<string>();
-  const letterWords = LETTER_WORDS.get(known) ?? new Set<string>();
+  const letterWords = LETTER_WORDS.get(known) ?? new Map<string, string[][]>();
   const spellings = new Spellings(opts.cacheDir, known);
   /** stop and what is said, for beats whose last failure there was only names the ear spells another way, now listed */
   const explained = new Set<string>();

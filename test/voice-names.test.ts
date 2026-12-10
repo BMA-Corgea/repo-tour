@@ -700,20 +700,45 @@ describe('T-104: a short name the ear writes as another word is said as its lett
     for (const f of spellingFiles(cache)) expect(f.name.toLowerCase(), JSON.stringify(f)).not.toBe('env');
   });
 
-  it('a file word is for the letters only: a word no file is named by, or a long one, is not lettered', async () => {
-    const names = knownNames({ toured: ['demo/picks_host.py'], all: ['picks/env.py', 'picks/records_store.py'], symbols: [] });
-    for (const [beat, ear] of [['The env and the rows are read.', { env: 'end', rows: 'rose' }], ['The store is read.', { store: 'stork' }]] as const) {
+  it('a file word is for the letters only, and only said with its folder: each other case goes to the model, as before', async () => {
+    // review 2: every short file stem once counted, so "a validation gate" or "an exact diff" was spelled out
+    const names = knownNames({
+      toured: ['demo/picks_host.py'],
+      all: ['picks/env.py', 'picks/records.py', 'picks/gate.py', 'picks/times.py', 'start.sh', 'docs/exact.md'],
+      symbols: [],
+    });
+    const cases: [string, string, Record<string, string>][] = [
+      ['a plain word missed too', 'The picks env and the rows are read.', { env: 'end', rows: 'rose' }],
+      ['a stem longer than five letters', 'The picks records are read.', { records: 'recorder' }],
+      ['a sound-alike of the word', 'The picks gate is checked.', { gate: 'gait' }],
+      ['the word said without its folder', 'It is a validation gate against drift.', { gate: 'great' }],
+      ['a file at the top of the repo', 'The picks start is slow.', { start: 'stark' }],
+      ['its plural heard as its singular', 'The picks times are read.', { times: 'time' }],
+      ['a folder the beat does not say', 'The picks engine does an exact diff.', { exact: 'exit' }],
+    ];
+    for (const [what, beat, ear] of cases) {
       const asks: string[] = [];
+      const cache = fresh('cache');
       const log = path.join(fresh('log'), 'calls');
       const r = await voiceStops([[beat]], {
-        cacheDir: fresh('cache'), narrate: FAKE, names,
+        cacheDir: cache, narrate: FAKE, names,
         reword: async (a) => { asks.push(...a.map((x) => x.caption)); return a.map(() => []); },
         env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify(ear) },
       });
-      expect(r.stops[0], beat).toBeNull();
-      expect(asks, beat).toContain(beat);
-      expect(scriptsSent(log).every((s) => s.beats.every((b) => b === beat)), beat).toBe(true);
+      expect(r.stops[0], what).toBeNull();
+      expect(asks, what).toContain(beat);
+      expect(scriptsSent(log).every((s) => s.beats.every((b) => b === beat)), what).toBe(true);
+      // a file word is no name: nothing is ever learned for it (gate heard "gait" sounds like it, and is still not kept)
+      const word = Object.keys(ear)[0]!;
+      expect(spellingFiles(cache).map((f) => f.name.toLowerCase()), what).not.toContain(word);
+      expect(scriptsSent(log).every((s) => !s.names || !(word in s.names)), what).toBe(true);
     }
+  });
+
+  it('the same word with its folder said is lettered (picks/gate.py: "the picks gate", gate heard "great")', async () => {
+    const names = knownNames({ toured: ['demo/picks_host.py'], all: ['picks/gate.py'], symbols: [] });
+    const { r } = await voiceOne(['The picks gate is checked.'], { gate: 'great' }, names);
+    expect(r.stops[0]?.said).toEqual(['The picks G A T E is checked.']);
   });
 
   it('the guard: the sound key and spelling rules are as strict as before', () => {
