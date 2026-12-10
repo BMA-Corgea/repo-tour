@@ -10,6 +10,12 @@ here and found via the reference table below.
 <!-- What is in motion right now: one line per active ticket/effort —
      what, why, where it stands, what is next. Never pruned while live. -->
 
+- **Foreman run 2026-12-09 (the tour lane):** **T-104** is built, reviewed twice and voiced on a branch, and not
+  landed: `fix/T-104-env-heard-as-end` at `d8a7ccd`, pushed. When the ear mishears a short file word said right after
+  its own folder ("the picks engine's env", from `picks/env.py`), the voice says it as letters ("E N V") and the screen
+  keeps `env`. On that build autoSQL's tour speaks 33 of its 33 stops, and repo-tour's own speaks 30 of 30. It waits
+  on the owner's spec_ready and merge. **T-59, T-63 and T-67 are complete** (accepted 2026-11-17, GA-24; their
+  release and monitor stages passed this run).
 - **Foreman run 2026-12-08 (the tour lane; GA-28, the owner's plan form of 2026-12-07, Q7, confirming his Dec 3
   answers):** **T-80 is complete** (accepted for the owner on his "accept T-80", GA-28). Three changes landed and wait
   at uat for the owner's accept. **T-90** (`2670b1b`): a spoken tour keeps each stop's names, so a stop whose name the
@@ -86,9 +92,6 @@ here and found via the reference table below.
 - **T-21** (bug) — A Ctrl-C through the ./repo-tour launcher can kill repo-tour before it cleans up (its… — intake
 - **T-33** (bug) — After an update every open tour reloads at once, and each waits behind the rebu… — intake
 - **T-55** (techdebt) — Parse in a worker that can be stopped (parked until its trigger): give a huge f… — intake
-- **T-63** (bug) — a hostile `.gitattributes` or cache file is no longer read without end — landed `50d71d5`, accepted (GA-24), at release
-- **T-67** (bug) — the `.repo-tour/` cache is never written through a committed link — landed `6ba0f11`, accepted (GA-24), at release
-- **T-59** (bug) — a repository's names print in the terminal as text — landed `237dfab`, accepted (GA-24), at release
 - **T-68** (techdebt) — Follow-ups found in the 2026-10-16, 2026-10-19 and 2026-11-11 runs, kept as one… — intake
 - **T-81** (bug) — `repo-tour tour --help` prints the command's usage and runs nothing — landed `40e1057`, at uat; its accept is the owner's
 - **T-88** (techdebt) — Follow-ups found in the 2026-12-01 run, kept as one ticket — intake, parked for the owner
@@ -98,7 +101,8 @@ here and found via the reference table below.
 - **T-92** (bug) — repo-tour tour help crashes with a raw file-not-found stack trace — intake
 - **T-100** (feature) — A clip's code panel takes the window's size again (T-88 item 20) — intake; waits on the owner's call (H.264 level)
 - **T-103** (feature) — A code name's dropped parts may be said aloud: 'slash api slash pick' for /api/pick — intake
-- **T-104** (bug) — autoSQL's stop 10 stays silent: the ear hears 'engine's env' as 'engine's end' — intake
+- **T-104** (bug) — autoSQL's stop 10 stays silent: the ear hears 'engine's env' as 'engine's end' — built on `fix/T-104-env-heard-as-end` (`d8a7ccd`, pushed), at refine; its spec_ready and merge are the owner's
+- **T-105** (bug) — An architecture stop reads 'It is imports demo.': a part that only imports gets… — intake
 
 ## Waiting on
 
@@ -115,6 +119,10 @@ here and found via the reference table below.
 <!-- One line per completed item, WITH the why. Newest first. Prune from the
      bottom; the permanent record lives in tickets, events.jsonl, and wiki. -->
 
+- 2026-12-09 **T-59, T-63 and T-67 complete** (merges `237dfab`, `50d71d5`, `6ba0f11`; accepted 2026-11-17, GA-24).
+  Why: a repository's names print in the terminal as text, a hostile `.gitattributes` or cache file can't make
+  repo-tour read without end, and the `.repo-tour/` cache is never written through a committed link. Their release
+  and monitor stages passed with 111 commits on top and nothing reverting them.
 - 2026-12-08 **T-90 landed** (`2670b1b`, GA-28). A stop whose code name the ear mishears no longer goes silent, so
   autoSQL's tour speaks 32 of its 33 stops (30 before) and repo-tour's own speaks 30 of 30. Why: a silent stop is a
   gap a buyer hears. It waits at uat.
