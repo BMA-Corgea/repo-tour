@@ -22,6 +22,7 @@ import {
   voiceStops, knownNames, soundKey, spellingFits, namesList, voiceRecord, savedTourServes, type Reworder, type VoiceResult,
   REWORD_ROUNDS, type Reword, type RewordAsk, speakable, voiceKey, VOICE, SPEED,
 } from '../src/voice.js';
+import { digest } from '../src/digest.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FAKE = path.join(REPO_ROOT, 'test', 'fixtures', 'voice', 'fake-narrate');
@@ -106,9 +107,8 @@ describe('what never goes in a list', () => {
 
   it('a name heard as a word that does not sound like it ("env" as "end"): no list, and no spelling kept', async () => {
     const known = knownNames({ toured: ['env/load.py'], all: ['env/load.py'], symbols: [] });
-    const { r, cache, sent } = await voiceOne(['The env folder loads the settings.'], { env: 'end' }, known);
-    // T-104: the stop speaks, with env said as its letters; still no list and no spelling
-    expect(r.stops[0]?.said).toEqual(['The E N V folder loads the settings.']);
+    const { cache, sent } = await voiceOne(['The env folder loads the settings.'], { env: 'end' }, known);
+    // the guard as it held on main; whether the stop speaks is T-104's (below), not this test's
     expect(sent.every((s) => s.names === undefined), JSON.stringify(sent)).toBe(true);
     expect(fs.existsSync(path.join(cache, 'names')) ? fs.readdirSync(path.join(cache, 'names')) : []).toEqual([]);
   });
@@ -658,6 +658,62 @@ describe('T-104: a short name the ear writes as another word is said as its lett
     expect(asks.length).toBeGreaterThan(0);
     expect(asks[0]!.caption).toBe(BEAT);
     expect(asks[0]!.tried.map((t) => t.said)).toEqual([BEAT, LETTERED]);
+  });
+
+  it('T-90\'s env folder beat ("env" heard "end") now speaks, env said as its letters', async () => {
+    const known = knownNames({ toured: ['env/load.py'], all: ['env/load.py'], symbols: [] });
+    const { r } = await voiceOne(['The env folder loads the settings.'], { env: 'end' }, known);
+    expect(r.stops[0]?.said).toEqual(['The E N V folder loads the settings.']);
+  });
+
+  it('end to end with the known names made as the CLI makes them: env is no name, only a file the stop does not visit', async () => {
+    // review 2: autoSQL's tour never visits picks/env.py, so env is not a name it knows (its known set has 3129 names
+    // and no env); the tests above hand it one. Here the set is made from a repo shaped like autoSQL's, as cli.ts does.
+    const repo = fresh('asql');
+    const put = (f: string, text: string): void => { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), text); };
+    put('picks/__init__.py', '');
+    put('picks/env.py', 'def use(host):\n    return host\n');
+    put('picks/records.py', 'class Records:\n    pass\n');
+    put('demo/picks_host.py', 'import sys\nfrom picks import env\nfrom picks.records import Records\n\ndef host():\n    return env.use(Records)\n');
+    const result = await digest(repo, { write: false });
+    const names = knownNames({
+      toured: ['demo/picks_host.py', 'picks/records.py'],
+      all: result.inventory.files.map((f) => f.path),
+      symbols: result.extracts.flatMap((e) => e.symbols.map((y) => y.name)),
+    });
+    expect(names.has('env'), 'env must not be a name here, as in autoSQL').toBe(false);
+    expect(names.has('picks') && names.has('Records')).toBe(true);
+    const cache = fresh('cache');
+    const log = path.join(fresh('log'), 'calls');
+    const asks: RewordAsk[] = [];
+    const r = await voiceStops([[BEAT, BEAT2]], {
+      cacheDir: cache, narrate: FAKE, names,
+      reword: async (a) => { asks.push(...a); return a.map(() => []); },
+      env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify(EAR) },
+    });
+    expect(r.stops[0], 'the stop is captions only').not.toBeNull();
+    expect(r.stops[0]!.captions).toEqual([BEAT, BEAT2]);
+    expect(r.stops[0]!.said).toEqual([LETTERED, BEAT2]);
+    expect(asks).toHaveLength(0);
+    const sent = scriptsSent(log);
+    expect(sent.every((s) => !s.names || !('env' in s.names)), JSON.stringify(sent)).toBe(true);
+    for (const f of spellingFiles(cache)) expect(f.name.toLowerCase(), JSON.stringify(f)).not.toBe('env');
+  });
+
+  it('a file word is for the letters only: a word no file is named by, or a long one, is not lettered', async () => {
+    const names = knownNames({ toured: ['demo/picks_host.py'], all: ['picks/env.py', 'picks/records_store.py'], symbols: [] });
+    for (const [beat, ear] of [['The env and the rows are read.', { env: 'end', rows: 'rose' }], ['The store is read.', { store: 'stork' }]] as const) {
+      const asks: string[] = [];
+      const log = path.join(fresh('log'), 'calls');
+      const r = await voiceStops([[beat]], {
+        cacheDir: fresh('cache'), narrate: FAKE, names,
+        reword: async (a) => { asks.push(...a.map((x) => x.caption)); return a.map(() => []); },
+        env: { FAKE_NARRATE_LOG: log, FAKE_NARRATE_EAR: JSON.stringify(ear) },
+      });
+      expect(r.stops[0], beat).toBeNull();
+      expect(asks, beat).toContain(beat);
+      expect(scriptsSent(log).every((s) => s.beats.every((b) => b === beat)), beat).toBe(true);
+    }
   });
 
   it('the guard: the sound key and spelling rules are as strict as before', () => {

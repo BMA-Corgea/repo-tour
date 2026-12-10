@@ -600,16 +600,29 @@ export function knownNames(from: { toured: Iterable<string>; all: Iterable<strin
       if (stem && stem !== seg) add(stem);
     }
   }
+  const words = new Set<string>();
   for (const f of from.all) {
     const top = f.split('/').filter(Boolean);
     if (top.length > 1) add(top[0]!);
+    const stem = (top.at(-1) ?? '').replace(/\.[^.]*$/, '').toLowerCase();
+    if (new RegExp(`^[a-z]{2,${LETTERS_MAX}}$`).test(stem)) words.add(stem);
   }
   for (const y of from.symbols) if (/[^a-z]/.test(y)) add(y);
   // every tour is of a git repository, pinned to a commit, and says so ("the git head"): git is a name in all of them
   // (T-90; the ear writes it "get")
   out.add(GIT);
+  LETTER_WORDS.set(out, words);
   return out;
 }
+
+/**
+ * T-104. The short words a tour's repo names a file by (`env` for picks/env.py), kept beside the names knownNames()
+ * returns, for the letters only: a beat that says one, and fails only because the ear wrote it as another word, may
+ * say it as its letters. They are not names: no list, no spelling, no rewording rule ever sees them. (Words, not
+ * names, because a tour that never visits picks/env.py would otherwise make "env", and "gate", "group" or "view",
+ * names every rewording must keep.)
+ */
+const LETTER_WORDS = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>();
 
 const GIT = 'git';
 
@@ -1168,7 +1181,7 @@ function innerSpellings(
 }
 
 /** A name a failed beat said that the ear wrote another way: its said words [from, to), and what fits. */
-interface NameMiss { name: string; from: number; to: number; heard: string; fits: boolean; listed: boolean }
+interface NameMiss { name: string; from: number; to: number; heard: string; fits: boolean; listed: boolean; word?: true }
 
 /**
  * Learn from one failed beat. The words said and heard are lined up (the longest run in common); each stretch where
@@ -1176,9 +1189,13 @@ interface NameMiss { name: string; from: number; to: number; heard: string; fits
  * that name heard right, and what the ear wrote over the whole name is then a spelling of it, kept if it fits.
  * Returns each name missed (`listed`: its spelling is now in its list), or null when a stretch lies outside a name,
  * or at a name whose neighbours were heard wrong: a plain word the ear got wrong, which no list or letters can fix.
- * Every missed name is `listed` when the beat would pass with its list.
+ * Every missed name is `listed` when the beat would pass with its list. A one-word stretch outside a name, at one of
+ * `words` (a short word the repo names a file by, T-104) with both neighbours heard right, is a miss too (`word`),
+ * for the letters only: nothing is learned from it.
  */
-function learnSpellings(beat: SaidBeat, heard: string, spellings: Spellings, known: ReadonlySet<string>): NameMiss[] | null {
+function learnSpellings(
+  beat: SaidBeat, heard: string, spellings: Spellings, known: ReadonlySet<string>, words: ReadonlySet<string> = new Set(),
+): NameMiss[] | null {
   const s = lowerWords(beat.said), h = lowerWords(heard);
   if (!s.length || !h.length) return null;
   // the longest run in common, and each said word's place in what was heard (-1: not heard as itself)
@@ -1206,7 +1223,15 @@ function learnSpellings(beat: SaidBeat, heard: string, spellings: Spellings, kno
     // a stretch with no said words (the ear added some) must fall inside a name, not at its edge
     const inside = spans.filter((sp) => (d.from === d.to ? sp.from < d.from && d.from < sp.to : sp.from <= d.from && d.to <= sp.to));
     const span = inside.sort((a, b) => (b.to - b.from) - (a.to - a.from))[0];
-    if (!span) { plain = true; continue; }
+    if (!span) {
+      const heardRight = (k: number): boolean => k < 0 || k >= s.length || at[k]! >= 0;
+      if (d.to - d.from === 1 && words.has(s[d.from]!) && heardRight(d.from - 1) && heardRight(d.to)) {
+        const wrote = h.slice(d.from === 0 ? 0 : at[d.from - 1]! + 1, d.to === s.length ? h.length : at[d.to]!).join(' ');
+        if (wrote) { misses.push({ name: s[d.from]!, from: d.from, to: d.to, heard: wrote, fits: false, listed: false, word: true }); continue; }
+      }
+      plain = true;
+      continue;
+    }
     const before = span.from === 0 || at[span.from - 1]! >= 0;
     const after = span.to === s.length || at[span.to]! >= 0;
     if (!before || !after) { plain = true; continue; }
@@ -1413,6 +1438,7 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
   }
   const env = opts.env ?? {};
   const known = opts.names ?? new Set<string>();
+  const letterWords = LETTER_WORDS.get(known) ?? new Set<string>();
   const spellings = new Spellings(opts.cacheDir, known);
   /** stop and what is said, for beats whose last failure there was only names the ear spells another way, now listed */
   const explained = new Set<string>();
@@ -1496,7 +1522,7 @@ export async function voiceStops(beatsPerStop: string[][], opts: VoiceOptions): 
           tried.set(orig, list);
           // what the ear wrote over a name is a spelling of it, when it sounds like the name
           const beat = { captions: [j.stopCaptions[k]![n - 1] ?? orig, orig], said };
-          const misses = heard ? learnSpellings(beat, heard, spellings, known) : null;
+          const misses = heard ? learnSpellings(beat, heard, spellings, known, letterWords) : null;
           if (misses?.length && misses.every((m) => m.listed)) { explained.add(explainedId(i, said)); return; }
           explained.delete(explainedId(i, said));
           // T-104: a short name the ear wrote as another word is said as its letters, the caption as it was; heard
