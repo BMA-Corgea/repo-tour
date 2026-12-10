@@ -700,8 +700,8 @@ describe('T-104: a short name the ear writes as another word is said as its lett
     for (const f of spellingFiles(cache)) expect(f.name.toLowerCase(), JSON.stringify(f)).not.toBe('env');
   });
 
-  it('a file word is for the letters only, and only said with its folder: each other case goes to the model, as before', async () => {
-    // review 2: every short file stem once counted, so "a validation gate" or "an exact diff" was spelled out
+  // review 2: every short file stem once counted, so "a validation gate" or "an exact diff" was spelled out
+  {
     const names = knownNames({
       toured: ['demo/picks_host.py'],
       all: ['picks/env.py', 'picks/records.py', 'picks/gate.py', 'picks/times.py', 'start.sh', 'docs/exact.md'],
@@ -716,7 +716,7 @@ describe('T-104: a short name the ear writes as another word is said as its lett
       ['its plural heard as its singular', 'The picks times are read.', { times: 'time' }],
       ['a folder the beat does not say', 'The picks engine does an exact diff.', { exact: 'exit' }],
     ];
-    for (const [what, beat, ear] of cases) {
+    for (const [what, beat, ear] of cases) it(`a file word is for the letters only, said with its folder; not when ${what}: the model is asked, as before`, async () => {
       const asks: string[] = [];
       const cache = fresh('cache');
       const log = path.join(fresh('log'), 'calls');
@@ -732,8 +732,8 @@ describe('T-104: a short name the ear writes as another word is said as its lett
       const word = Object.keys(ear)[0]!;
       expect(spellingFiles(cache).map((f) => f.name.toLowerCase()), what).not.toContain(word);
       expect(scriptsSent(log).every((s) => !s.names || !(word in s.names)), what).toBe(true);
-    }
-  });
+    });
+  }
 
   it('the same word with its folder said is lettered (picks/gate.py: "the picks gate", gate heard "great")', async () => {
     const names = knownNames({ toured: ['demo/picks_host.py'], all: ['picks/gate.py'], symbols: [] });
