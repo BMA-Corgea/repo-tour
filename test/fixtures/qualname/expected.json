@@ -1,0 +1,49 @@
+{
+  "contract": "throughline kb/decisions.md D-1 (2026-12-12)",
+  "note": "ids are relative to each language folder (py/ or ts/). 'functions' must equal state-map's graph ids for that folder, as a set. 'classes' are named by the same rule; state-map draws no box for a class, repo-tour names it anyway. 'unnamed' lists code that gets no id: its lines belong to the function around it.",
+  "py": {
+    "functions": [
+      "shop/orders.py::place_order",
+      "shop/orders.py::place_order.<locals>.check",
+      "shop/orders.py::fetch_stock",
+      "shop/orders.py::Order.Line.price",
+      "shop/orders.py::Order.total",
+      "shop/orders.py::Order.empty",
+      "shop/orders.py::Order.of",
+      "shop/orders.py::Order.size@31",
+      "shop/orders.py::Order.size@35",
+      "shop/orders.py::make_handler",
+      "shop/orders.py::make_handler.<locals>.Handler.handle"
+    ],
+    "classes": [
+      "shop/orders.py::Order",
+      "shop/orders.py::Order.Line",
+      "shop/orders.py::make_handler.<locals>.Handler"
+    ],
+    "unnamed": ["the generator in Order.total (line 21)", "the lambda held in double (line 48)"]
+  },
+  "ts": {
+    "functions": [
+      "src/anon-default.ts::default",
+      "src/named-default.ts::render",
+      "src/orders.ts::placeOrder",
+      "src/orders.ts::placeOrder.<locals>.check",
+      "src/orders.ts::unitPrice",
+      "src/orders.ts::Order.constructor",
+      "src/orders.ts::Order.total",
+      "src/orders.ts::Order.empty",
+      "src/orders.ts::Order.size@28",
+      "src/orders.ts::Order.size@32",
+      "src/orders.ts::Order.onChange",
+      "src/orders.ts::HANDLERS.croissants",
+      "src/orders.ts::HANDLERS.bagels",
+      "src/orders.ts::makeShop",
+      "src/orders.ts::makeShop.<locals>.Shop.open"
+    ],
+    "classes": [
+      "src/orders.ts::Order",
+      "src/orders.ts::makeShop.<locals>.Shop"
+    ],
+    "unnamed": ["the filter callback in placeOrder (line 7)", "the reduce callback in Order.total (line 21)"]
+  }
+}

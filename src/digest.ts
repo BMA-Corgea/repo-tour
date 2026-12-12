@@ -19,7 +19,7 @@ import type {
   FileExtract, FileRecord, ImportGraph, Inventory, RankedFile, RepoRef, UnparsedFile,
 } from './types.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const CACHE_DIR = '.repo-tour';
 
 /**

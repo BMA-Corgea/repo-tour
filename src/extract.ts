@@ -12,9 +12,11 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Node as SyntaxNode, Parser, Tree } from 'web-tree-sitter';
 import type {
-  FileExtract, FileRecord, ImportGraph, ImportRecord, SymbolKind, SymbolRecord, UnparsedFile,
+  Definition, FileExtract, FileRecord, ImportGraph, ImportRecord, SymbolKind, SymbolRecord, UnparsedFile,
 } from './types.js';
 import { grammarsDir } from './assets.js';
+import { languageOfPath } from './inventory.js';
+import { jsNames, nodeKey, pythonNames, type FileNames } from './qualname.js';
 
 type TreeSitter = typeof import('web-tree-sitter');
 
@@ -225,9 +227,34 @@ function countErrors(node: SyntaxNode): number {
   }
 }
 
+// ---------------------------------------------------------------- names (T-106)
+
+/** The qualname the file's namer gave this definition node, else its plain name. */
+function qualnameOf(names: FileNames, node: SyntaxNode, name: string): string {
+  return names.byNode.get(nodeKey(node))?.qual ?? name;
+}
+
+const NAMED_KINDS = new Set<SymbolKind>(['function', 'method', 'class']);
+
+/**
+ * T-106: give each symbol its id, `<path>::<qualname>` (throughline D-1). Functions, methods and
+ * classes carry the qualname the namer gave them, `@<line>` included where the file uses that name
+ * twice. A type, an interface, an enum or a variable is named by its plain name, and `@<line>` among
+ * those only, so it never moves a function's id. The list itself, and its order, are untouched.
+ */
+function nameSymbols(symbols: SymbolRecord[], file: string): SymbolRecord[] {
+  const count = new Map<string, number>();
+  for (const s of symbols) if (!NAMED_KINDS.has(s.kind)) count.set(s.qualname, (count.get(s.qualname) ?? 0) + 1);
+  for (const s of symbols) {
+    if (!NAMED_KINDS.has(s.kind) && (count.get(s.qualname) ?? 0) > 1) s.qualname = `${s.qualname}@${s.line}`;
+    s.id = `${file}::${s.qualname}`;
+  }
+  return symbols;
+}
+
 // ---------------------------------------------------------------- python
 
-function pythonSymbols(root: SyntaxNode): SymbolRecord[] {
+function pythonSymbols(root: SyntaxNode, names: FileNames): SymbolRecord[] {
   const out: SymbolRecord[] = [];
 
   const unwrap = (n: SyntaxNode): SyntaxNode =>
@@ -240,6 +267,7 @@ function pythonSymbols(root: SyntaxNode): SymbolRecord[] {
     out.push({
       name, kind, line: lineOf(n), endLine: endLineOf(n),
       exported: !name.startsWith('_'), doc: pythonDoc(n),
+      qualname: qualnameOf(names, n, name), id: '',
     });
   };
 
@@ -268,6 +296,7 @@ function pythonSymbols(root: SyntaxNode): SymbolRecord[] {
           endLine: endLineOf(node),
           exported: !target.text.startsWith('_'),
           doc: null,
+          qualname: target.text, id: '',
         });
       }
     }
@@ -452,7 +481,7 @@ function declaratorIifeBodies(decl: SyntaxNode): SyntaxNode[] {
   return out;
 }
 
-function jsSymbols(root: SyntaxNode): SymbolRecord[] {
+function jsSymbols(root: SyntaxNode, names: FileNames): SymbolRecord[] {
   const out: SymbolRecord[] = [];
 
   const recordDecl = (node: SyntaxNode, exported: boolean): void => {
@@ -463,6 +492,8 @@ function jsSymbols(root: SyntaxNode): SymbolRecord[] {
         out.push({
           name: nameNode.text, kind, line: lineOf(node), endLine: endLineOf(node),
           exported, doc: jsDoc(node),
+          qualname: kind === 'function' || kind === 'class' ? qualnameOf(names, node, nameNode.text) : nameNode.text,
+          id: '',
         });
       }
       if (kind === 'class') {
@@ -480,6 +511,8 @@ function jsSymbols(root: SyntaxNode): SymbolRecord[] {
               endLine: endLineOf(member),
               exported: exported && !isPrivate,
               doc: jsDoc(member),
+              qualname: qualnameOf(names, member, mName.text),
+              id: '',
             });
           }
         }
@@ -505,6 +538,8 @@ function jsSymbols(root: SyntaxNode): SymbolRecord[] {
           endLine: endLineOf(node),
           exported,
           doc: jsDoc(node),
+          qualname: isFn ? qualnameOf(names, value, nameNode.text) : nameNode.text,
+          id: '',
         });
       }
     }
@@ -690,6 +725,41 @@ export function isParseTarget(f: FileRecord): boolean {
 }
 
 /**
+ * T-106: every function, method, class, and Vitest test and hook in one file, nested at any depth,
+ * each with the name state-map gives it (throughline D-1): `{ qualname, id, name, kind, line, endLine }`.
+ * The digest's symbols carry the same names for the definitions they list; this names the rest too,
+ * so a function inside a function can be placed by its id. `file` is the path the id starts with
+ * (the digest's path: relative to the folder both tools read). The language is taken from the
+ * extension, as the inventory takes it, unless given. An `@overload` stub has no entry, as it has no
+ * box in state-map. A language with no grammar here gives an empty list.
+ */
+export async function nameDefinitions(file: string, text: string, language?: string): Promise<Definition[]> {
+  const lang = language ?? languageOfPath(file);
+  if (!lang || GRAMMAR_FOR[lang] === undefined) return [];
+  let ready = readyParser(lang);
+  for (let tries = 0; !ready && tries < 3; tries++) {
+    await initParsers([lang]);
+    ready = readyParser(lang);
+  }
+  if (!ready) throw new Error(`the ${lang} parser could not be started`);
+  const tree = ready.parser.parse(text);
+  if (!tree) throw new Error('the parser returned no tree');
+  try {
+    const names = lang === 'python' ? pythonNames(tree.rootNode, file) : jsNames(tree.rootNode, file);
+    return names.all.filter((d) => !d.stub).map((d) => ({
+      qualname: d.qual,
+      id: `${file}::${d.qual}`,
+      name: d.name,
+      kind: d.kind,
+      line: d.node.startPosition.row + 1,
+      endLine: d.node.endPosition.row + 1,
+    }));
+  } finally {
+    tree.delete();
+  }
+}
+
+/**
  * Parse every parseable, non-floored file and build the intra-repo import graph.
  *
  * T-31: one file can never stop this. A file that cannot be read, that the parser gives no tree
@@ -757,7 +827,9 @@ export async function extract(root: string, files: FileRecord[]): Promise<Extrac
       const parseErrors = rootNode.hasError ? countErrors(rootNode) : 0;
 
       const isPython = language === 'python';
-      const symbols = isPython ? pythonSymbols(rootNode) : jsSymbols(rootNode);
+      const names = isPython ? pythonNames(rootNode, file.path) : jsNames(rootNode, file.path);
+      const symbols = nameSymbols(
+        isPython ? pythonSymbols(rootNode, names) : jsSymbols(rootNode, names), file.path);
       const imports = isPython ? pythonImports(rootNode) : jsImports(rootNode);
 
       const repoRoot = repoOf.get(file.path) ?? '';
