@@ -120,7 +120,8 @@ function* namedChildren(n: SyntaxNode): Generator<SyntaxNode> {
 
 /**
  * The column state-map gives a node, counted from 1: py-tree-sitter counts UTF-8 bytes, web-tree-sitter
- * UTF-16 units, so the line's text before the node is measured in bytes.
+ * UTF-16 units, so the line's text before the node is measured in bytes. `source` is the whole file the parser
+ * read: the root node's own text starts after any leading blank lines or BOM, so its offsets are not the node's.
  */
 function byteColumn(node: SyntaxNode, source: string): number {
   const col = node.startPosition.column;
@@ -128,7 +129,7 @@ function byteColumn(node: SyntaxNode, source: string): number {
 }
 
 /** state-map's `_split_repeats`: one qualname twice in a file gets `@<outer line>`, then `:<column>` if still twice. */
-function splitRepeats(group: Named[], keep: (n: Named) => boolean, columns: SyntaxNode | null): void {
+function splitRepeats(group: Named[], keep: (n: Named) => boolean, source: string | null): void {
   const count = new Map<string, number>();
   for (const d of group) count.set(d.qual, (count.get(d.qual) ?? 0) + 1);
   const moved: Named[] = [];
@@ -138,12 +139,11 @@ function splitRepeats(group: Named[], keep: (n: Named) => boolean, columns: Synt
       moved.push(d);
     }
   }
-  if (columns === null) return;
+  if (source === null) return;
   const again = new Map<string, number>();
   for (const d of moved) again.set(d.qual, (again.get(d.qual) ?? 0) + 1);
-  let source: string | null = null;
   for (const d of moved) {
-    if ((again.get(d.qual) ?? 0) > 1) d.qual = `${d.qual}:${byteColumn(d.node, source ??= columns.text)}`;
+    if ((again.get(d.qual) ?? 0) > 1) d.qual = `${d.qual}:${byteColumn(d.node, source)}`;
   }
 }
 
@@ -458,8 +458,8 @@ function testCall(n: SyntaxNode, owner: Owner | null, suite: string[]): JsRule |
   return { k: 'testCall', each, fn, argsNode, cb, step, owner, suite };
 }
 
-/** Every function, class, method, and Vitest test and hook in a JavaScript or TypeScript file. */
-export function jsNames(root: SyntaxNode, rel: string): FileNames {
+/** Every function, class, method, and Vitest test and hook in a JavaScript or TypeScript file (`text`: all of it). */
+export function jsNames(root: SyntaxNode, rel: string, text: string): FileNames {
   const all: Named[] = [];
   const isTest = isTestFile(rel);
   const prod = !isTest;
@@ -694,8 +694,8 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
 
   drive(root, jsWalk(null), enter, pick);
   if (!isTest) { // (two tests of one name: Vitest's own "name #2" keeps them apart)
-    splitRepeats(all.filter((d) => d.kind !== 'class'), () => false, root);
-    splitRepeats(all.filter((d) => d.kind === 'class'), () => false, root);
+    splitRepeats(all.filter((d) => d.kind !== 'class'), () => false, text);
+    splitRepeats(all.filter((d) => d.kind === 'class'), () => false, text);
   }
   return finish(all);
 }

@@ -404,3 +404,32 @@ describe('T-106: the digest moves to schema v2', () => {
       /the digest on disk is schema v1; this build reads v2\.[^]*Run: {2}repo-tour digest \./);
   });
 });
+
+describe('T-106 review 2: the column counts from the start of the file', () => {
+  // Each expected id is state-map's own, from `state-map map` on these bytes (review2/q1, review2/q2).
+  const files: Record<string, string> = {
+    'src/lead.ts': '\n\n\nééé; export const o = { get a() { return 1 }, set a(v) { } };\n',
+    'src/bom.ts': '﻿export const o = { get a() { return 1 }, set a(v) { } };\n',
+    'src/crlf.ts': '\r\n\r\n  ééé; export const o = { get a() { return 1 }, set a(v) { } };\r\n',
+    'src/meth.ts': '\nclass C { é() { return 1 } é() { return 2 } }\n',
+  };
+  const want: Record<string, string[]> = {
+    'src/lead.ts': ['o.a@4:28', 'o.a@4:50'],
+    'src/bom.ts': ['o.a@1:23', 'o.a@1:45'],
+    'src/crlf.ts': ['o.a@3:30', 'o.a@3:52'],
+    'src/meth.ts': ['C.é@2:11', 'C.é@2:29'],
+  };
+
+  it('after leading blank lines, a BOM or CRLF lines, a split by :<column> matches state-map', async () => {
+    for (const [rel, text] of Object.entries(files)) {
+      expect(ids(await nameDefinitions(rel, text)).filter((id) => id.includes('@')), rel).toEqual(
+        want[rel]!.map((q) => `${rel}::${q}`));
+    }
+  });
+
+  it('the digest gives the methods the same ids', async () => {
+    const byFile = await symbolsOf({ 'src/meth.ts': files['src/meth.ts']! });
+    expect(byFile.get('src/meth.ts')!.filter((s) => s.kind === 'method').map((s) => s.id)).toEqual(
+      ['src/meth.ts::C.é@2:11', 'src/meth.ts::C.é@2:29']);
+  });
+});

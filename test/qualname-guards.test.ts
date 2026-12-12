@@ -20,9 +20,9 @@ vi.mock('../src/qualname.js', async (importOriginal) => {
   return {
     ...real,
     // a namer that fails on one file, the way an unforeseen input would make it
-    jsNames: (root: Parameters<typeof real.jsNames>[0], rel: string) => {
+    jsNames: (root: Parameters<typeof real.jsNames>[0], rel: string, text: string) => {
       if (rel.includes('namer-fails')) throw new RangeError('injected by test/qualname-guards.test.ts');
-      return real.jsNames(root, rel);
+      return real.jsNames(root, rel, text);
     },
   };
 });
@@ -94,15 +94,17 @@ describe('T-106: nameDefinitions parses under T-31\'s guards', () => {
 });
 
 describe('T-106: a namer that fails costs the file its qualified names, never the file', () => {
-  it('the digest reads the file, and its symbols keep their plain names as ids', async () => {
+  it('the digest reads the file; its symbols keep their plain names, a method under its class (review2/q18)', async () => {
     const root = fs.mkdtempSync(path.join(scratch, 'namer-'));
     fs.mkdirSync(path.join(root, 'src'));
-    fs.writeFileSync(path.join(root, 'src/namer-fails.ts'), 'export function add() {}\nexport class Cart { put() {} }\n');
+    fs.writeFileSync(path.join(root, 'src/namer-fails.ts'), 'export function put() {}\nexport class Cart { put() {} }\n');
     fs.writeFileSync(path.join(root, 'src/fine.ts'), 'export class Shop { open() {} }\n');
     const result = await digest(root, { write: false });
     expect(result.manifest.unparsed, 'the file was dropped').toEqual([]);
     const ids = new Map(result.extracts.map((e) => [e.path, e.symbols.map((s) => s.id)] as const));
-    expect(ids.get('src/namer-fails.ts')).toEqual(['src/namer-fails.ts::add', 'src/namer-fails.ts::Cart', 'src/namer-fails.ts::put']);
+    // state-map's ids here are `put` (the function) and `Cart.put`: the method never takes the function's id
+    expect(ids.get('src/namer-fails.ts')).toEqual(
+      ['src/namer-fails.ts::put', 'src/namer-fails.ts::Cart', 'src/namer-fails.ts::Cart.put']);
     expect(ids.get('src/fine.ts')).toEqual(['src/fine.ts::Shop', 'src/fine.ts::Shop.open']);
   });
 

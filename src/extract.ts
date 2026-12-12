@@ -229,9 +229,12 @@ function countErrors(node: SyntaxNode): number {
 
 // ---------------------------------------------------------------- names (T-106)
 
-/** The qualname the file's namer gave this definition node, else its plain name. */
-function qualnameOf(names: FileNames, node: SyntaxNode, name: string): string {
-  return names.byNode.get(nodeKey(node))?.qual ?? name;
+/**
+ * The qualname the file's namer gave this definition node, else its plain name: `<class>.<name>` for a method,
+ * so a method never takes the id of a function of its name (as when the namer failed on the file).
+ */
+function qualnameOf(names: FileNames, node: SyntaxNode, name: string, owner?: string): string {
+  return names.byNode.get(nodeKey(node))?.qual ?? (owner === undefined ? name : `${owner}.${name}`);
 }
 
 const NAMED_KINDS = new Set<SymbolKind>(['function', 'method', 'class']);
@@ -267,14 +270,14 @@ function pythonSymbols(root: SyntaxNode, names: FileNames): SymbolRecord[] {
   const unwrap = (n: SyntaxNode): SyntaxNode =>
     n.type === 'decorated_definition' ? (n.childForFieldName('definition') ?? n) : n;
 
-  const record = (n: SyntaxNode, kind: SymbolKind): void => {
+  const record = (n: SyntaxNode, kind: SymbolKind, owner?: string): void => {
     const nameNode = n.childForFieldName('name');
     if (!nameNode) return;
     const name = nameNode.text;
     out.push({
       name, kind, line: lineOf(n), endLine: endLineOf(n),
       exported: !name.startsWith('_'), doc: pythonDoc(n),
-      qualname: qualnameOf(names, n, name), id: '',
+      qualname: qualnameOf(names, n, name, owner), id: '',
     });
   };
 
@@ -288,7 +291,7 @@ function pythonSymbols(root: SyntaxNode, names: FileNames): SymbolRecord[] {
       if (body) {
         for (const memberRaw of childrenOf(body)) {
           const member = unwrap(memberRaw);
-          if (member.type === 'function_definition') record(member, 'method');
+          if (member.type === 'function_definition') record(member, 'method', node.childForFieldName('name')?.text);
         }
       }
     } else if (node.type === 'expression_statement') {
@@ -518,7 +521,7 @@ function jsSymbols(root: SyntaxNode, names: FileNames): SymbolRecord[] {
               endLine: endLineOf(member),
               exported: exported && !isPrivate,
               doc: jsDoc(member),
-              qualname: qualnameOf(names, member, mName.text),
+              qualname: qualnameOf(names, member, mName.text, nameNode?.text),
               id: '',
             });
           }
@@ -761,9 +764,9 @@ function readParsed<T>(ready: { rt: Runtime; parser: Parser }, language: string,
 }
 
 /** The names of a file, or none when the namer fails (the file's symbols then keep their plain names). */
-function namesOf(root: SyntaxNode, file: string, python: boolean): FileNames {
+function namesOf(root: SyntaxNode, file: string, python: boolean, text: string): FileNames {
   try {
-    return python ? pythonNames(root, file) : jsNames(root, file);
+    return python ? pythonNames(root, file) : jsNames(root, file, text);
   } catch (err) {
     if (isTrap(err)) throw err;
     return { all: [], byNode: new Map() };
@@ -813,7 +816,7 @@ export async function nameDefinitions(file: string, text: string, language?: Def
   const fatal = fatalContent.size > 0 ? fatalContent.get(contentKey(lang, text)) : undefined;
   if (fatal) throw new Error(`nameDefinitions: ${file}: ${fatal}`);
   const got = readParsed(ready, lang, text, (root) => {
-    const names = lang === 'python' ? pythonNames(root, file) : jsNames(root, file);
+    const names = lang === 'python' ? pythonNames(root, file) : jsNames(root, file, text);
     const seen = new Set<string>();
     const out: Definition[] = [];
     for (const d of names.all) {
@@ -898,7 +901,7 @@ export async function extract(root: string, files: FileRecord[]): Promise<Extrac
       const parseErrors = rootNode.hasError ? countErrors(rootNode) : 0;
 
       const isPython = language === 'python';
-      const names = namesOf(rootNode, file.path, isPython);
+      const names = namesOf(rootNode, file.path, isPython, text);
       const symbols = nameSymbols(
         isPython ? pythonSymbols(rootNode, names) : jsSymbols(rootNode, names), file.path);
       const imports = isPython ? pythonImports(rootNode) : jsImports(rootNode);
