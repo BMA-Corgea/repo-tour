@@ -62,6 +62,7 @@ function writeOutput(out: string, repoRoot: string, content: string): boolean {
 }
 import { notReadOn } from './delta.js';
 import { runPrFlow } from './prflow.js';
+import { buildPrPlan } from './prplan.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
@@ -277,6 +278,8 @@ const USAGE: CommandUsage[] = [
       '  <number>, --pr N    the GitHub pull request (needs gh)',
       '  --base REF --head REF   two commits instead; needs no network',
       '  --view FILE         write the page to FILE',
+      '  --json              print the page\'s plan as JSON (its stops, in order), instead of the page and the table',
+      '  --out FILE          with --json, write the plan to FILE instead',
       '  --no-interpret      ask no model; use only explanations already written',
       '  --no-cold           when there is no digest, exit 3 without explaining how to make one',
       ...PROVIDER_FLAGS,
@@ -427,6 +430,11 @@ function isDirty(repoPath: string): boolean {
 async function runPrMode(args: Args): Promise<void> {
   const root = path.resolve(args.target);
 
+  if (args.json) {
+    await runPrJson(args, root);
+    return;
+  }
+
   let result;
   try {
     result = await runPrFlow(root, {
@@ -495,6 +503,58 @@ async function runPrMode(args: Args): Promise<void> {
   console.log(`\n  ripple             ${rip.reinterpret.length} re-interpreted (one hop), ${rip.structuralOnly.length} reachable beyond and NOT re-interpreted`);
   console.log(`  tour               ${result.stops} stops`);
   console.log(`  page               ${out}\n`);
+}
+
+/** The refs-not-found and no-digest exits, shared by the page and the plan. */
+function prFailed(err: unknown, args: Args): void {
+  if (err instanceof PrResolutionError) {
+    console.error(`\nrepo-tour pr: ${inertLines(err.message)}\n`);
+    process.exit(2);
+  }
+  if (err instanceof NoCheckpointError) {
+    if (args.noCold) process.exit(3);
+    console.error(`\nrepo-tour pr: ${inertLines(err.message)}\n`);
+    process.exit(3);
+  }
+}
+
+/**
+ * T-107: `pr --json`. The page's plan as data, printed or written to `--out`; no page, no table. Progress goes to
+ * stderr so stdout is the JSON alone.
+ */
+async function runPrJson(args: Args, root: string): Promise<void> {
+  if (args.view !== null) { // a bare --view is '' and is refused too
+    console.error('repo-tour pr: --json writes the plan, not a page; leave out --view (or use --out FILE for the plan).');
+    process.exit(1);
+  }
+  if (args.out === '') {
+    console.error('repo-tour pr: --out needs a file to write the plan to.');
+    process.exit(1);
+  }
+  let plan;
+  try {
+    plan = await buildPrPlan(root, {
+      pr: args.pr ?? undefined,
+      base: args.base ?? undefined,
+      head: args.head ?? undefined,
+      interpret: args.interpret,
+      model: args.model,
+      provider: args.provider ?? undefined,
+      digest: 'never',
+      onProgress: (line) => process.stderr.write(`  ${inert(line)}\n`),
+    });
+  } catch (err) {
+    prFailed(err, args);
+    throw err;
+  }
+  const text = JSON.stringify(plan, null, 2) + '\n'; // the plan as JSON, not a page script (T-77 scans for the template form)
+  if (args.out) {
+    const out = path.resolve(args.out);
+    if (!writeOutput(out, root, text)) process.exit(1);
+    process.stderr.write(`  plan               ${out}\n`);
+    return;
+  }
+  await new Promise<void>((resolve, reject) => process.stdout.write(text, (e) => (e ? reject(e) : resolve())));
 }
 
 async function main(): Promise<void> {

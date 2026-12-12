@@ -22,6 +22,8 @@
     "./codetour": { "types": "./dist/codetour.d.ts", "default": "./dist/codetour.js" },
     "./assets": { "types": "./dist/assets.d.ts", "default": "./dist/assets.js" },
     "./build": { "types": "./dist/build/index.d.ts", "default": "./dist/build/index.js" },
+    "./prplan": { "types": "./dist/prplan.d.ts", "default": "./dist/prplan.js" },
+    "./schema/*": "./schema/*",
     "./package.json": "./package.json",
     "./dist/*": "./dist/*"
   },

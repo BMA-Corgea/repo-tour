@@ -109,7 +109,7 @@ function fileRow(d: FileDelta, diff: FileDiff | undefined, v: Adjudication | und
  * when there is one, follows under that name and sets nothing. A modified or renamed one is not scored;
  * an added or deleted one keeps what its status says, which needs no reading.
  */
-function stopText(d: FileDelta, v: Adjudication | undefined): string {
+export function stopText(d: FileDelta, v: Adjudication | undefined): string {
   if (!d.unread) return v?.narrative ?? d.reason;
   const notRead = `Not read ${notReadOn(d.unread)}.`;
   const model = v && v.source !== 'unavailable' ? ` The model's reading of the diff: ${v.narrative}` : '';
