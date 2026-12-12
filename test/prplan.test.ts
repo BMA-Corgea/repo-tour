@@ -85,6 +85,22 @@ describe('T-107: the plan for a known change', () => {
     expect(stopFor(plan, 'src/format.ts').band).toBe('shifted');
   });
 
+  // The page and the plan share orderByMeaning, so their agreeing cannot show the order is right. This checks the plan
+  // against the rule as written, from each stop's own numbers: unscored last; meaning, largest first; lines changed,
+  // most first; then path. The pair has three files tied on meaning, so the tie-break is in play.
+  it('files with the same meaning go most changed lines first, then by path', () => {
+    const files = fileStops(plan);
+    const key = (s: PrPlanFileStop): number[] => [s.rank === null ? 1 : 0, -(s.meaningDelta ?? 0), -s.linesChanged];
+    const ties = files.filter((s) => files.some((t) => t !== s && t.meaningDelta === s.meaningDelta && t.linesChanged !== s.linesChanged));
+    expect(ties.length, 'the pair has no tie on meaning with different line counts').toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < files.length; i++) {
+      const a = key(files[i - 1]!); const b = key(files[i]!);
+      const order = a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]! || files[i - 1]!.file.localeCompare(files[i]!.file);
+      expect(order, `${files[i - 1]!.file} (${files[i - 1]!.meaningDelta}, ${files[i - 1]!.linesChanged} lines) before `
+        + `${files[i]!.file} (${files[i]!.meaningDelta}, ${files[i]!.linesChanged} lines)`).toBeLessThanOrEqual(0);
+    }
+  });
+
   it("each stop's line ranges are the head side's changed lines, as git diff -U0 gives them", () => {
     for (const s of fileStops(plan)) {
       if (s.status === 'D') {
