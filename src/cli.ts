@@ -547,7 +547,7 @@ async function runPrJson(args: Args, root: string): Promise<void> {
     prFailed(err, args);
     throw err;
   }
-  const text = `${JSON.stringify(plan, null, 2)}\n`;
+  const text = JSON.stringify(plan, null, 2) + '\n'; // the plan as JSON, not a page script (T-77 scans for the template form)
   if (args.out) {
     const out = path.resolve(args.out);
     if (!writeOutput(out, root, text)) process.exit(1);
