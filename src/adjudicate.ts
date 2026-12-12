@@ -189,6 +189,8 @@ export interface AdjudicateOptions {
   model?: string;
   cacheDir?: string;
   cwd?: string;
+  /** T-107: the function that asks the model; the real `runLlm` when not given (a stub in tests) */
+  runner?: typeof runLlm;
 }
 
 /**
@@ -219,7 +221,7 @@ export async function adjudicate(
   }
 
   try {
-    const reply = await runLlm(buildPrompt(file, diff, ctx), choice, opts.cwd ?? process.cwd());
+    const reply = await (opts.runner ?? runLlm)(buildPrompt(file, diff, ctx), choice, opts.cwd ?? process.cwd());
     const parsed = parse(reply.text);
     if (!parsed) {
       return {

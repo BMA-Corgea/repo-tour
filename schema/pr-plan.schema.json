@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/BMA-Corgea/repo-tour/schema/pr-plan.schema.json",
+  "title": "PrPlan",
+  "description": "The pull-request page's plan as data (repo-tour T-107, Throughline RT-1): the page's stops in the page's order, grouped in chapters. Made by the repo-tour/prplan export (prPlan) and by `repo-tour pr --json`. Symbol ids are D-1's shared name, <file>::<qualname>.",
+  "type": "object",
+  "required": ["schema", "version", "refs", "checkpoint", "interpreted", "empty", "chapters", "notices"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "repo-tour/pr-plan" },
+    "version": { "const": 1 },
+    "refs": {
+      "type": "object",
+      "required": ["base", "head", "fork", "baseLabel", "headLabel", "number", "url", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "base": { "type": "string", "description": "the commit the change lands on" },
+        "head": { "type": "string" },
+        "fork": { "type": ["string", "null"], "description": "where the branch left the base, when the base has moved since" },
+        "baseLabel": { "type": "string" },
+        "headLabel": { "type": "string" },
+        "number": { "type": ["integer", "null"] },
+        "url": { "type": ["string", "null"] },
+        "title": { "type": ["string", "null"] }
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "required": ["sha", "generatedAt", "where"],
+      "additionalProperties": false,
+      "properties": {
+        "sha": { "type": ["string", "null"] },
+        "generatedAt": { "type": "string" },
+        "where": { "enum": ["root", "cacheDir"], "description": "the root's own digest, or one made under the cache folder" }
+      }
+    },
+    "interpreted": { "type": "boolean", "description": "whether a model was asked" },
+    "empty": { "type": "boolean", "description": "the two commits hold the same tree" },
+    "chapters": { "type": "array", "items": { "$ref": "#/$defs/chapter" }, "description": "in page order; a chapter with no stops is left out" },
+    "notices": {
+      "type": "object",
+      "required": ["unread", "stale"],
+      "additionalProperties": false,
+      "properties": {
+        "unread": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "status", "notRead"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "type": "string" },
+              "status": { "$ref": "#/$defs/status" },
+              "notRead": { "type": "string" }
+            }
+          }
+        },
+        "stale": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["sha", "behind", "overlap"],
+              "additionalProperties": false,
+              "properties": {
+                "sha": { "type": ["string", "null"] },
+                "behind": { "type": "integer", "minimum": 0 },
+                "overlap": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "status": { "enum": ["A", "M", "D", "R", "T"] },
+    "chapter": {
+      "type": "object",
+      "required": ["key", "title", "subtitle", "stops"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "enum": ["pr-what", "pr-moved", "pr-quiet", "pr-unread", "pr-ripple"] },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "stops": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/stop" } }
+      }
+    },
+    "stop": {
+      "oneOf": [
+        { "$ref": "#/$defs/descriptionStop" },
+        { "$ref": "#/$defs/fileStop" },
+        { "$ref": "#/$defs/rippleStop" }
+      ]
+    },
+    "descriptionStop": {
+      "type": "object",
+      "required": ["kind", "lines"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "description" },
+        "lines": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "range": {
+      "type": "object",
+      "required": ["start", "end", "added", "removed"],
+      "additionalProperties": false,
+      "properties": {
+        "start": { "type": "integer", "minimum": 1 },
+        "end": { "type": "integer", "minimum": 1 },
+        "added": { "type": "integer", "minimum": 0 },
+        "removed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "symbol": {
+      "type": "object",
+      "required": ["id", "qualname", "name", "kind", "line", "endLine", "exported", "touched"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "description": "<file>::<qualname> (D-1)" },
+        "qualname": { "type": "string" },
+        "name": { "type": "string" },
+        "kind": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "exported": { "type": "boolean" },
+        "touched": { "type": "boolean", "description": "its lines meet one of the stop's ranges" }
+      }
+    },
+    "fileStop": {
+      "type": "object",
+      "required": [
+        "kind", "file", "from", "status", "band", "meaningDelta", "rank", "basis", "interpreted", "linesChanged",
+        "added", "removed", "ranges", "symbols", "surface", "narrative", "why", "whyLine", "unread"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "file" },
+        "file": { "type": "string" },
+        "from": { "type": ["string", "null"] },
+        "status": { "$ref": "#/$defs/status" },
+        "band": { "enum": ["moved", "shifted", "steady", null] },
+        "meaningDelta": { "type": ["number", "null"] },
+        "rank": { "type": ["integer", "null"] },
+        "basis": { "enum": ["adjudicated", "claims", "structure", "status", "unread"] },
+        "interpreted": { "type": "boolean" },
+        "linesChanged": { "type": "integer", "minimum": 0 },
+        "added": { "type": "integer", "minimum": 0 },
+        "removed": { "type": "integer", "minimum": 0 },
+        "ranges": { "type": "array", "items": { "$ref": "#/$defs/range" } },
+        "symbols": { "type": "array", "items": { "$ref": "#/$defs/symbol" } },
+        "surface": {
+          "type": "object",
+          "required": ["added", "removed", "changed"],
+          "additionalProperties": false,
+          "properties": {
+            "added": { "type": "array", "items": { "type": "string" } },
+            "removed": { "type": "array", "items": { "type": "string" } },
+            "changed": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "narrative": { "type": "string" },
+        "why": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["text", "source"],
+              "additionalProperties": false,
+              "properties": { "text": { "type": "string" }, "source": { "type": "string" } }
+            }
+          ]
+        },
+        "whyLine": { "type": "string" },
+        "unread": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "base": { "type": "string" }, "head": { "type": "string" } }
+            }
+          ]
+        }
+      }
+    },
+    "rippleStop": {
+      "type": "object",
+      "required": ["kind", "reinterpret", "structuralOnly", "reachable"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "ripple" },
+        "reinterpret": { "type": "array", "items": { "type": "string" } },
+        "structuralOnly": { "type": "array", "items": { "type": "string" } },
+        "reachable": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

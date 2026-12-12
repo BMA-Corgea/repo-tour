@@ -309,8 +309,8 @@ function blobsAt(root: string, sha: string, files: string[]): Set<string> {
 }
 
 /** `rel` as the inventory records it from `head` alone, or null when the inventory records no such file. */
-function classAlone(rel: string, head: Buffer | undefined): FileRecord | null {
-  const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-tour-class-'));
+function classAlone(rel: string, head: Buffer | undefined, tmpRoot: string = os.tmpdir()): FileRecord | null {
+  const probe = fs.mkdtempSync(path.join(tmpRoot, 'repo-tour-class-'));
   try {
     const file = path.join(probe, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -329,14 +329,16 @@ function classAlone(rel: string, head: Buffer | undefined): FileRecord | null {
  * why; one it skips for its class anyway is kept as such, which is how it would have shown had git
  * handed it over.
  */
-function lookAtRefused(root: string, sha: string, refused: Refused[]): { unparsed: UnparsedFile[]; unfetched: FileRecord[] } {
+function lookAtRefused(
+  root: string, sha: string, refused: Refused[], tmpRoot?: string,
+): { unparsed: UnparsedFile[]; unfetched: FileRecord[] } {
   const unparsed: UnparsedFile[] = [];
   const unfetched: FileRecord[] = [];
   if (refused.length === 0) return { unparsed, unfetched };
   const blobs = blobsAt(root, sha, refused.map((r) => r.source));
   for (const r of refused) {
     if (!blobs.has(r.source)) continue;
-    const record = classAlone(r.rel, r.head);
+    const record = classAlone(r.rel, r.head, tmpRoot);
     if (!record) continue; // under a folder the inventory never enters, on either side
     if (!isParseTarget(record)) {
       unfetched.push(record);
@@ -378,8 +380,10 @@ export async function sideAt(
    * rename is the one change git tells us is not a change at all.
    */
   readAs: Map<string, string> = new Map(),
+  /** T-107: the folder the side's tree is made in, and the class probe's; the system's temp folder when not given */
+  tmpRoot: string = os.tmpdir(),
 ): Promise<Side> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `repo-tour-${sha.slice(0, 8)}-`));
+  const dir = fs.mkdtempSync(path.join(tmpRoot, `repo-tour-${sha.slice(0, 8)}-`));
   let disposed = false;
   const dispose = () => {
     if (disposed) return;
@@ -470,7 +474,7 @@ export async function sideAt(
     if (inv.files.some((f) => f.path === CACHE_DIR || f.path.startsWith(`${CACHE_DIR}/`))) {
       throw new Error('the digest cache reached a PR side directory — see T-1 lessons');
     }
-    const notFetched = lookAtRefused(root, sha, refused);
+    const notFetched = lookAtRefused(root, sha, refused, tmpRoot);
     const { extracts, unparsed } = await extract(dir, inv.files);
     return {
       dir, files: inv.files, extracts, unparsed: [...notFetched.unparsed, ...unwritten, ...unparsed], unfetched: notFetched.unfetched,

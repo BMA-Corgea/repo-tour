@@ -33,6 +33,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { configureAssets, resetAssets } from '../src/assets.js';
 import { baseCss, alternateCss } from '../src/skins.js';
+import { makePair } from './prplan-pair.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = (name: string): string => path.join(REPO_ROOT, 'dist', `${name}.js`);
@@ -471,6 +472,23 @@ try {
 }
 `, { cwd: tarballConsumer, env: { REPO_TOUR_ASSETS: '' } });
     expect(smoke.stdout, smoke.stderr).toMatch(/TARBALL_SKINS base=[1-9]\d* alt=[1-9]\d*/);
+
+    // T-107: the PR page's plan, from the installed tarball: one import, one call. Its types and schema ship too.
+    expect(packedPaths).toContain('dist/prplan.d.ts');
+    expect(packedPaths).toContain('schema/pr-plan.schema.json');
+    const pair = path.join(packWork, 'pair');
+    makePair(pair);
+    const planned = runNode(`
+try {
+  const { prPlan } = await import('repo-tour/prplan');
+  const plan = await prPlan(${JSON.stringify(pair)}, { base: 'base', head: 'head', cacheDir: ${JSON.stringify(path.join(packWork, 'plan-cache'))} });
+  const stops = plan.chapters.flatMap((c) => c.stops).filter((s) => s.kind === 'file');
+  console.log('TARBALL_PLAN ' + plan.schema + ' stops=' + stops.length + ' ids=' + stops.every((s) => s.symbols.every((y) => y.id.startsWith(s.file + '::'))));
+} catch (err) {
+  console.log('TARBALL_PLAN_FAILED ' + err.message);
+}
+`, { cwd: tarballConsumer, env: { REPO_TOUR_ASSETS: '' } });
+    expect(planned.stdout, planned.stderr).toMatch(/TARBALL_PLAN repo-tour\/pr-plan stops=[1-9]\d* ids=true/);
 
     expect(
       distFingerprint(),

@@ -21,6 +21,7 @@ import { CACHE_DIR } from './digest.js';
 import { renderPrView } from './prview.js';
 import { diffCounts, diffIndex, parseUnified, readDiff, type FileDiff } from './diff.js';
 import { interpretStops, type StopMeaning } from './interpret.js';
+import type { runLlm } from './llm.js';
 import { resolvePr, diffSet, lineCounts, hunks, type Hunk, type PrRefs } from './pr.js';
 import { loadCheckpoint, sideAt, staleness, type Checkpoint, type Side, type Staleness } from './checkpoint.js';
 import { buildArchitecture, architectureBrief } from './architecture.js';
@@ -31,17 +32,35 @@ import {
 import { buildPrTour, band } from './prtour.js';
 import { adjudicate, type Adjudication } from './adjudicate.js';
 import { isParseTarget } from './extract.js';
-import type { FileRecord } from './types.js';
+import type { FileExtract, FileRecord } from './types.js';
 
 export interface PrFlowOptions {
   pr?: number;
   base?: string;
   head?: string;
+  /** T-107: refs the caller already resolved (from `resolvePr`), in place of `pr`/`base`/`head` */
+  refs?: PrRefs;
   /** spend tokens interpreting and adjudicating; false scores on structure alone */
   interpret?: boolean;
   model?: string;
   provider?: string;
   onProgress?: (line: string) => void;
+  /**
+   * T-107: where a call may write, for a caller that names its folders (the `prplan` export). Each is left out by the
+   * CLI and the server, which keep the folders they always had: the system's temp folder for the two sides' trees,
+   * `<root>/.repo-tour` for the digest, and this package's `.cache` for paid answers.
+   */
+  tmpDir?: string;
+  checkpointDir?: string;
+  interpretCacheDir?: string;
+  adjudicateCacheDir?: string;
+  /** T-107: the function that asks the model, for interpretation and verdicts both; the real one when not given */
+  runner?: typeof runLlm;
+  /**
+   * T-107: false skips the page, and with it the cached repo overview only the page shows (its lookup makes this
+   * package's interpretation folder). `html` is then ''.
+   */
+  render?: boolean;
 }
 
 export interface PrFlowResult {
@@ -57,6 +76,14 @@ export interface PrFlowResult {
   stops: number;
   /** null when the two commits are identical; the caller decides what to say about it */
   empty: boolean;
+  /** T-107: the head side's changed line ranges, per file, from `git diff -U0` */
+  hunksByFile: Map<string, Hunk[]>;
+  /** T-107: what the head side's extraction found in each changed file it read */
+  headExtracts: FileExtract[];
+  /** T-107: the model's verdict per file, when it was asked */
+  verdicts: Map<string, Adjudication>;
+  /** T-107: a renamed file's old path, keyed by its new one */
+  renamedFrom: Map<string, string>;
 }
 
 /**
@@ -150,10 +177,11 @@ async function cachedOverview(
 export async function runPrFlow(root: string, opts: PrFlowOptions): Promise<PrFlowResult> {
   const say = opts.onProgress ?? (() => {});
 
-  const refs = resolvePr(root, { pr: opts.pr, base: opts.base, head: opts.head });
+  const refs = opts.refs ?? resolvePr(root, { pr: opts.pr, base: opts.base, head: opts.head });
   say(`head ${refs.headSha.slice(0, 8)} · base ${refs.baseSha.slice(0, 8)}`);
 
-  const checkpoint = loadCheckpoint(root);
+  const checkpoint = loadCheckpoint(root, opts.checkpointDir);
+  const render = opts.render !== false;
   say(`checkpoint ${checkpoint.sha?.slice(0, 8) ?? 'unrecorded'}`);
 
   /**
@@ -187,13 +215,14 @@ export async function runPrFlow(root: string, opts: PrFlowOptions): Promise<PrFl
     return {
       refs, checkpoint, staleness: stale, deltas: [], diffs: new Map(),
       ripple: { reinterpret: [], structuralOnly: [], reachable: 0 },
-      html: renderPrView({
+      html: !render ? '' : renderPrView({
         repoPath: root,
         repoOverview: await cachedOverview(root, checkpoint, { provider: opts.provider, model: opts.model }),
         refs, deltas: [], diffs: new Map(), steps: plan.steps,
         ripple: { reinterpret: [], structuralOnly: [], reachable: 0 }, verdicts: new Map(), staleness: stale,
       }),
       stops: plan.steps.length, empty: true,
+      hunksByFile: new Map(), headExtracts: [], verdicts: new Map(), renamedFrom: new Map(),
     };
   }
 
@@ -201,8 +230,14 @@ export async function runPrFlow(root: string, opts: PrFlowOptions): Promise<PrFl
 
   const renamedFrom = new Map<string, string>();
   for (const c of changes) if (c.status === 'R' && c.from) renamedFrom.set(c.path, c.from);
-  const beforeSide = await sideAt(root, diffFrom, paths, renamedFrom);
-  const afterSide = await sideAt(root, refs.headSha, paths);
+  const beforeSide = await sideAt(root, diffFrom, paths, renamedFrom, opts.tmpDir);
+  let afterSide: Side;
+  try {
+    afterSide = await sideAt(root, refs.headSha, paths, new Map(), opts.tmpDir);
+  } catch (err) {
+    beforeSide.dispose();
+    throw err;
+  }
 
   try {
     // Every path the PR names, a rename's old one included, so that no file's diff brings in another's (T-58).
@@ -276,8 +311,8 @@ export async function runPrFlow(root: string, opts: PrFlowOptions): Promise<PrFl
 
     if (opts.interpret !== false) {
       say(`interpreting ${beforeSide.files.length} files, both sides`);
-      const b = await interpretStops(beforeSide.dir, stopsFor(beforeSide), beforeSide.files, beforeSide.extracts, [], { model: opts.model, provider: opts.provider });
-      const a = await interpretStops(afterSide.dir, stopsFor(afterSide), afterSide.files, afterSide.extracts, [], { model: opts.model, provider: opts.provider });
+      const b = await interpretStops(beforeSide.dir, stopsFor(beforeSide), beforeSide.files, beforeSide.extracts, [], { model: opts.model, provider: opts.provider, cacheDir: opts.interpretCacheDir, runner: opts.runner });
+      const a = await interpretStops(afterSide.dir, stopsFor(afterSide), afterSide.files, afterSide.extracts, [], { model: opts.model, provider: opts.provider, cacheDir: opts.interpretCacheDir, runner: opts.runner });
       beforeMeanings = b.meanings;
       afterMeanings = a.meanings;
       say(`interpreted ${a.cost.interpretedStops + b.cost.interpretedStops} stops, ${a.cost.cachedStops + b.cost.cachedStops} reused`);
@@ -292,7 +327,7 @@ export async function runPrFlow(root: string, opts: PrFlowOptions): Promise<PrFl
           c.path,
           diffs.get(c.path)?.raw ?? '',
           { what: prior?.what, why: prior?.why, importers: importersOf.get(c.path) ?? [] },
-          { model: opts.model, provider: opts.provider, cwd: root },
+          { model: opts.model, provider: opts.provider, cwd: root, cacheDir: opts.adjudicateCacheDir, runner: opts.runner },
         ));
       }
     } else {
@@ -332,7 +367,7 @@ export async function runPrFlow(root: string, opts: PrFlowOptions): Promise<PrFl
       refs, checkpoint, staleness: stale,
       diffs: new Map([...diffs].map(([k, v]) => [k, v.parsed])),
       deltas: orderByMeaning(deltas), ripple: rip,
-      html: renderPrView({
+      html: !render ? '' : renderPrView({
         repoPath: root,
         repoOverview: await cachedOverview(root, checkpoint, { provider: opts.provider, model: opts.model }),
         refs, deltas: orderByMeaning(deltas), diffs: new Map([...diffs].map(([k, v]) => [k, v.parsed])),
@@ -346,6 +381,7 @@ export async function runPrFlow(root: string, opts: PrFlowOptions): Promise<PrFl
         importers: importersOf,
       }),
       stops: plan.steps.length, empty: false,
+      hunksByFile, headExtracts: afterSide.extracts, verdicts, renamedFrom,
     };
   } finally {
     beforeSide.dispose();

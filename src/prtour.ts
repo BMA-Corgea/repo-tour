@@ -43,7 +43,7 @@ export interface PrTourPlan {
   itinerary: string[];
 }
 
-const CHAPTERS = {
+export const CHAPTERS = {
   what: { key: 'pr-what', title: 'What this change is', subtitle: 'the shape of it, before the detail' },
   moved: { key: 'pr-moved', title: 'What changed meaning', subtitle: 'ordered by how far, not by how many lines' },
   quiet: { key: 'pr-quiet', title: 'What only moved on the surface', subtitle: 'real edits that left the meaning alone' },
