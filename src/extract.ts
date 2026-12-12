@@ -12,9 +12,11 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { Node as SyntaxNode, Parser, Tree } from 'web-tree-sitter';
 import type {
-  FileExtract, FileRecord, ImportGraph, ImportRecord, SymbolKind, SymbolRecord, UnparsedFile,
+  Definition, FileExtract, FileRecord, ImportGraph, ImportRecord, SymbolKind, SymbolRecord, UnparsedFile,
 } from './types.js';
 import { grammarsDir } from './assets.js';
+import { languageOfPath } from './inventory.js';
+import { jsNames, nodeKey, pythonNames, type FileNames } from './qualname.js';
 
 type TreeSitter = typeof import('web-tree-sitter');
 
@@ -225,21 +227,57 @@ function countErrors(node: SyntaxNode): number {
   }
 }
 
+// ---------------------------------------------------------------- names (T-106)
+
+/**
+ * The qualname the file's namer gave this definition node, else its plain name: `<class>.<name>` for a method,
+ * so a method never takes the id of a function of its name (as when the namer failed on the file).
+ */
+function qualnameOf(names: FileNames, node: SyntaxNode, name: string, owner?: string): string {
+  return names.byNode.get(nodeKey(node))?.qual ?? (owner === undefined ? name : `${owner}.${name}`);
+}
+
+const NAMED_KINDS = new Set<SymbolKind>(['function', 'method', 'class']);
+
+/**
+ * Symbols listed as variables whose value the namer named (`const g = function* () {}`): they carry its
+ * qualname, as state-map's box does, and stay out of the variables' `@<line>`. Their kind is unchanged.
+ */
+const NAMED_VALUES = new WeakSet<SymbolRecord>();
+
+/**
+ * T-106: give each symbol its id, `<path>::<qualname>` (throughline D-1). Functions, methods and
+ * classes carry the qualname the namer gave them, `@<line>` included where the file uses that name
+ * twice. A type, an interface, an enum or a variable is named by its plain name, and `@<line>` among
+ * those only, so it never moves a function's id. The list itself, and its order, are untouched.
+ */
+function nameSymbols(symbols: SymbolRecord[], file: string): SymbolRecord[] {
+  const count = new Map<string, number>();
+  const plain = (s: SymbolRecord): boolean => !NAMED_KINDS.has(s.kind) && !NAMED_VALUES.has(s);
+  for (const s of symbols) if (plain(s)) count.set(s.qualname, (count.get(s.qualname) ?? 0) + 1);
+  for (const s of symbols) {
+    if (plain(s) && (count.get(s.qualname) ?? 0) > 1) s.qualname = `${s.qualname}@${s.line}`;
+    s.id = `${file}::${s.qualname}`;
+  }
+  return symbols;
+}
+
 // ---------------------------------------------------------------- python
 
-function pythonSymbols(root: SyntaxNode): SymbolRecord[] {
+function pythonSymbols(root: SyntaxNode, names: FileNames): SymbolRecord[] {
   const out: SymbolRecord[] = [];
 
   const unwrap = (n: SyntaxNode): SyntaxNode =>
     n.type === 'decorated_definition' ? (n.childForFieldName('definition') ?? n) : n;
 
-  const record = (n: SyntaxNode, kind: SymbolKind): void => {
+  const record = (n: SyntaxNode, kind: SymbolKind, owner?: string): void => {
     const nameNode = n.childForFieldName('name');
     if (!nameNode) return;
     const name = nameNode.text;
     out.push({
       name, kind, line: lineOf(n), endLine: endLineOf(n),
       exported: !name.startsWith('_'), doc: pythonDoc(n),
+      qualname: qualnameOf(names, n, name, owner), id: '',
     });
   };
 
@@ -253,7 +291,7 @@ function pythonSymbols(root: SyntaxNode): SymbolRecord[] {
       if (body) {
         for (const memberRaw of childrenOf(body)) {
           const member = unwrap(memberRaw);
-          if (member.type === 'function_definition') record(member, 'method');
+          if (member.type === 'function_definition') record(member, 'method', node.childForFieldName('name')?.text);
         }
       }
     } else if (node.type === 'expression_statement') {
@@ -268,6 +306,7 @@ function pythonSymbols(root: SyntaxNode): SymbolRecord[] {
           endLine: endLineOf(node),
           exported: !target.text.startsWith('_'),
           doc: null,
+          qualname: target.text, id: '',
         });
       }
     }
@@ -452,7 +491,7 @@ function declaratorIifeBodies(decl: SyntaxNode): SyntaxNode[] {
   return out;
 }
 
-function jsSymbols(root: SyntaxNode): SymbolRecord[] {
+function jsSymbols(root: SyntaxNode, names: FileNames): SymbolRecord[] {
   const out: SymbolRecord[] = [];
 
   const recordDecl = (node: SyntaxNode, exported: boolean): void => {
@@ -463,6 +502,8 @@ function jsSymbols(root: SyntaxNode): SymbolRecord[] {
         out.push({
           name: nameNode.text, kind, line: lineOf(node), endLine: endLineOf(node),
           exported, doc: jsDoc(node),
+          qualname: kind === 'function' || kind === 'class' ? qualnameOf(names, node, nameNode.text) : nameNode.text,
+          id: '',
         });
       }
       if (kind === 'class') {
@@ -480,6 +521,8 @@ function jsSymbols(root: SyntaxNode): SymbolRecord[] {
               endLine: endLineOf(member),
               exported: exported && !isPrivate,
               doc: jsDoc(member),
+              qualname: qualnameOf(names, member, mName.text, nameNode?.text),
+              id: '',
             });
           }
         }
@@ -498,14 +541,20 @@ function jsSymbols(root: SyntaxNode): SymbolRecord[] {
           (value.type === 'arrow_function' ||
             value.type === 'function_expression' ||
             value.type === 'function');
-        out.push({
+        const found = value ? names.byNode.get(nodeKey(value)) : undefined;
+        const named = found && found.kind !== 'class' ? found : undefined; // (a class held in a const: its plain name)
+        const rec: SymbolRecord = {
           name: nameNode.text,
           kind: isFn ? 'function' : 'variable',
           line: lineOf(node),
           endLine: endLineOf(node),
           exported,
           doc: jsDoc(node),
-        });
+          qualname: named?.qual ?? nameNode.text,
+          id: '',
+        };
+        if (named && !isFn) NAMED_VALUES.add(rec);
+        out.push(rec);
       }
     }
   };
@@ -680,6 +729,53 @@ function why(err: unknown): string {
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
 }
 
+/**
+ * T-31: parse `text` on `ready` and read its tree with `read`, under the runtime guards. A trap lets go of the
+ * runtime and marks the content fatal; any other error resets the parser, so the next parse does not resume inside
+ * this one; the tree is freed only on the runtime it came from. Gives what `read` returned, or why there is nothing.
+ * Nothing in here awaits, so no other caller can let go of the runtime while the tree is read.
+ */
+function readParsed<T>(ready: { rt: Runtime; parser: Parser }, language: string, text: string,
+  read: (root: SyntaxNode) => T): { value: T } | { reason: string } {
+  let tree: Tree | null = null;
+  let out: { value: T } | { reason: string };
+  try {
+    tree = ready.parser.parse(text);
+    out = tree ? { value: read(tree.rootNode) } : { reason: 'the parser returned no tree' };
+  } catch (err) {
+    out = { reason: why(err) };
+    if (isTrap(err)) {
+      // A wasm trap: this copy of the parser cannot be trusted again, and after an abort it holds its whole heap.
+      // Let go of it, and never parse this content again.
+      fatalContent.set(contentKey(language, text), out.reason);
+      release(ready.rt);
+    } else {
+      // A plain error leaves the copy sound, but tree-sitter resumes an interrupted parse on the parser's next
+      // call, so the next parse must not start inside this one's.
+      try { ready.parser.reset(); } catch { release(ready.rt); }
+    }
+  }
+  // A runtime that has been let go of can free nothing, and needs to free nothing. Freeing can need memory too; a
+  // copy that traps here is let go of like any other (what was read stands).
+  if (tree && runtime === ready.rt) {
+    try { tree.delete(); } catch (err) { if (isTrap(err)) release(ready.rt); }
+  }
+  return out;
+}
+
+/** The names of a file, or none when the namer fails (the file's symbols then keep their plain names). */
+function namesOf(root: SyntaxNode, file: string, python: boolean, text: string): FileNames {
+  try {
+    return python ? pythonNames(root, file) : jsNames(root, file, text);
+  } catch (err) {
+    if (isTrap(err)) throw err;
+    return { all: [], byNode: new Map() };
+  }
+}
+
+/** The languages `nameDefinitions` reads. */
+export type DefinitionLanguage = 'python' | 'javascript' | 'typescript' | 'tsx';
+
 /** Whether `extract()` parses a file at all: not binary, vendored or generated, and in a language it has a grammar for. */
 export function isParseTarget(f: FileRecord): boolean {
   return !f.binary &&
@@ -687,6 +783,61 @@ export function isParseTarget(f: FileRecord): boolean {
     GRAMMAR_FOR[f.language] !== undefined &&
     f.classification !== 'vendored' &&
     f.classification !== 'generated';
+}
+
+/**
+ * T-106: every function, method, class, and Vitest test and hook in one file, nested at any depth,
+ * each with the name state-map gives it (throughline D-1): `{ qualname, id, name, kind, line, endLine }`.
+ * The digest's symbols carry the same names for the definitions they list; this names the rest too,
+ * so a function inside a function can be placed by its id. `file` is the path the id starts with
+ * (the digest's path: relative to the folder both tools read). The language is taken from the
+ * extension, as the inventory takes it, unless given; a language given that has no grammar here is an
+ * error, and a file whose extension has none gives an empty list.
+ *
+ * Each id is listed once, at its first definition, as state-map keeps one box per id (a test defined
+ * twice in its file). A class is the exception: one that shares a function's name shares its id, as in the
+ * digest. An `@overload` stub has no entry, as it has no box in state-map. The parse runs
+ * under the same guards as `extract()`: content that cannot be parsed or named is an error that says why,
+ * and never leaves a broken parser behind for the next call.
+ */
+export async function nameDefinitions(file: string, text: string, language?: DefinitionLanguage): Promise<Definition[]> {
+  if (language !== undefined && !(['python', 'javascript', 'typescript', 'tsx'] as unknown[]).includes(language)) {
+    throw new Error(`nameDefinitions: no grammar for the language "${String(language)}"`);
+  }
+  const lang = language ?? languageOfPath(file);
+  if (!lang || GRAMMAR_FOR[lang] === undefined) return [];
+  let ready = readyParser(lang);
+  for (let tries = 0; !ready && tries < 3; tries++) {
+    await initParsers([lang]);
+    ready = readyParser(lang);
+  }
+  if (!ready) throw new Error(`nameDefinitions: the ${lang} parser could not be started`);
+  // From here on nothing awaits (see `readParsed`).
+  const fatal = fatalContent.size > 0 ? fatalContent.get(contentKey(lang, text)) : undefined;
+  if (fatal) throw new Error(`nameDefinitions: ${file}: ${fatal}`);
+  const got = readParsed(ready, lang, text, (root) => {
+    const names = lang === 'python' ? pythonNames(root, file) : jsNames(root, file, text);
+    const seen = new Set<string>();
+    const out: Definition[] = [];
+    for (const d of names.all) {
+      const key = `${d.kind === 'class' ? 'class' : 'box'} ${d.qual}`; // (a class shares a name with a function: see nameSymbols)
+      if (d.stub || seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        qualname: d.qual,
+        id: `${file}::${d.qual}`,
+        name: d.name,
+        kind: d.kind,
+        line: d.node.startPosition.row + 1,
+        endLine: d.node.endPosition.row + 1,
+      });
+    }
+    return out;
+  });
+  // Review S1: a copy that a large file grew keeps that heap for the life of the process.
+  if (text.length > LARGE_TEXT && runtime) release(runtime);
+  if ('reason' in got) throw new Error(`nameDefinitions: ${file}: ${got.reason}`);
+  return got.value;
 }
 
 /**
@@ -746,46 +897,27 @@ export async function extract(root: string, files: FileRecord[]): Promise<Extrac
     }
 
     largest = Math.max(largest, text.length);
-    let tree: Tree | null = null;
-    try {
-      tree = ready.parser.parse(text);
-      if (!tree) {
-        skip('the parser returned no tree');
-        continue;
-      }
-      const rootNode = tree.rootNode;
+    const got = readParsed(ready, language, text, (rootNode): FileExtract => {
       const parseErrors = rootNode.hasError ? countErrors(rootNode) : 0;
 
       const isPython = language === 'python';
-      const symbols = isPython ? pythonSymbols(rootNode) : jsSymbols(rootNode);
+      const names = namesOf(rootNode, file.path, isPython, text);
+      const symbols = nameSymbols(
+        isPython ? pythonSymbols(rootNode, names) : jsSymbols(rootNode, names), file.path);
       const imports = isPython ? pythonImports(rootNode) : jsImports(rootNode);
 
       const repoRoot = repoOf.get(file.path) ?? '';
       for (const imp of imports) {
         imp.resolved = resolveImport(imp.raw, file.path, language, repoRoot, index);
       }
-
-      if (parseErrors > 0) filesWithParseErrors++;
-      extracts.push({ path: file.path, language, symbols, imports, parseErrors });
-    } catch (err) {
-      const reason = why(err);
-      skip(reason);
-      if (isTrap(err)) {
-        // A wasm trap: this copy of the parser cannot be trusted again, and after an abort it
-        // holds its whole heap. Let go of it, and never parse this content again.
-        fatalContent.set(contentKey(language, text), reason);
-        release(ready.rt);
-      } else {
-        // A plain error leaves the copy sound, but tree-sitter resumes an interrupted parse on
-        // the parser's next call, so the next file must not start inside this one's.
-        try { ready.parser.reset(); } catch { release(ready.rt); }
-      }
+      return { path: file.path, language, symbols, imports, parseErrors };
+    });
+    if ('reason' in got) {
+      skip(got.reason);
+      continue;
     }
-    // A runtime that has been let go of can free nothing, and needs to free nothing. Freeing can
-    // need memory too; a copy that traps here is let go of like any other (the extract stands).
-    if (tree && runtime === ready.rt) {
-      try { tree.delete(); } catch (err) { if (isTrap(err)) release(ready.rt); }
-    }
+    if (got.value.parseErrors > 0) filesWithParseErrors++;
+    extracts.push(got.value);
   }
 
   // Review S1: let go of a copy that a large file grew, or it keeps that heap for the life of the process.

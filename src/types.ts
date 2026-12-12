@@ -79,6 +79,26 @@ export interface SymbolRecord {
    * costs no tokens, so it is read wherever it exists.
    */
   doc: string | null;
+  /**
+   * T-106: the name state-map gives this definition (throughline D-1), Python's `co_qualname`
+   * grammar: `Order.total`, `make_handler.<locals>.Handler.handle`, `Order.size@31` for a name the
+   * file uses twice. A type, an interface, an enum or a variable: its plain name.
+   */
+  qualname: string;
+  /** `<path>::<qualname>`, `path` being the file's path in the digest. */
+  id: string;
+}
+
+/** T-106: one definition of a file at any depth, named as state-map names it (see `nameDefinitions`). */
+export interface Definition {
+  qualname: string;
+  /** `<path>::<qualname>` */
+  id: string;
+  name: string;
+  kind: 'function' | 'method' | 'class' | 'test' | 'hook';
+  /** the definition's own lines: without decorators or `export`, as `SymbolRecord` measures them */
+  line: number;
+  endLine: number;
 }
 
 export interface ImportRecord {

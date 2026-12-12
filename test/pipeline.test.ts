@@ -252,15 +252,20 @@ describe('criterion 4 — extraction is exact', () => {
 
     expect(core.parseErrors).toBe(0);
     expect(core.symbols).toEqual([
-      { name: 'MAX_RETRIES', kind: 'variable', line: 4, endLine: 4, exported: true, doc: null },
+      { name: 'MAX_RETRIES', kind: 'variable', line: 4, endLine: 4, exported: true, doc: null,
+        qualname: 'MAX_RETRIES', id: 'src/core.py::MAX_RETRIES' },
       // The docstring is read, and the `Args:` section is cut — a tour wants the sentence,
       // not the parameter table.
       { name: 'run', kind: 'function', line: 8, endLine: 13, exported: true,
-        doc: 'Send a job through the shouter.' },
-      { name: '_internal', kind: 'function', line: 16, endLine: 17, exported: false, doc: null },
-      { name: 'Engine', kind: 'class', line: 20, endLine: 25, exported: true, doc: null },
-      { name: 'start', kind: 'method', line: 21, endLine: 22, exported: true, doc: null },
-      { name: '_stop', kind: 'method', line: 24, endLine: 25, exported: false, doc: null },
+        doc: 'Send a job through the shouter.', qualname: 'run', id: 'src/core.py::run' },
+      { name: '_internal', kind: 'function', line: 16, endLine: 17, exported: false, doc: null,
+        qualname: '_internal', id: 'src/core.py::_internal' },
+      { name: 'Engine', kind: 'class', line: 20, endLine: 25, exported: true, doc: null,
+        qualname: 'Engine', id: 'src/core.py::Engine' },
+      { name: 'start', kind: 'method', line: 21, endLine: 22, exported: true, doc: null,
+        qualname: 'Engine.start', id: 'src/core.py::Engine.start' },
+      { name: '_stop', kind: 'method', line: 24, endLine: 25, exported: false, doc: null,
+        qualname: 'Engine._stop', id: 'src/core.py::Engine._stop' },
     ]);
 
     expect(core.imports.map((i) => [i.raw, i.resolved])).toEqual([
@@ -276,14 +281,22 @@ describe('criterion 4 — extraction is exact', () => {
 
     expect(app.parseErrors).toBe(0);
     expect(app.symbols).toEqual([
-      { name: 'Options', kind: 'interface', line: 4, endLine: 4, exported: true, doc: null },
-      { name: 'Name', kind: 'type', line: 5, endLine: 5, exported: true, doc: null },
-      { name: 'greet', kind: 'function', line: 7, endLine: 9, exported: true, doc: null },
-      { name: 'VERSION', kind: 'variable', line: 11, endLine: 11, exported: true, doc: null },
-      { name: 'Server', kind: 'class', line: 13, endLine: 16, exported: true, doc: null },
-      { name: 'listen', kind: 'method', line: 14, endLine: 14, exported: true, doc: null },
-      { name: '_private', kind: 'method', line: 15, endLine: 15, exported: false, doc: null },
-      { name: 'notExported', kind: 'function', line: 18, endLine: 18, exported: false, doc: null },
+      { name: 'Options', kind: 'interface', line: 4, endLine: 4, exported: true, doc: null,
+        qualname: 'Options', id: 'src/app.ts::Options' },
+      { name: 'Name', kind: 'type', line: 5, endLine: 5, exported: true, doc: null,
+        qualname: 'Name', id: 'src/app.ts::Name' },
+      { name: 'greet', kind: 'function', line: 7, endLine: 9, exported: true, doc: null,
+        qualname: 'greet', id: 'src/app.ts::greet' },
+      { name: 'VERSION', kind: 'variable', line: 11, endLine: 11, exported: true, doc: null,
+        qualname: 'VERSION', id: 'src/app.ts::VERSION' },
+      { name: 'Server', kind: 'class', line: 13, endLine: 16, exported: true, doc: null,
+        qualname: 'Server', id: 'src/app.ts::Server' },
+      { name: 'listen', kind: 'method', line: 14, endLine: 14, exported: true, doc: null,
+        qualname: 'Server.listen', id: 'src/app.ts::Server.listen' },
+      { name: '_private', kind: 'method', line: 15, endLine: 15, exported: false, doc: null,
+        qualname: 'Server._private', id: 'src/app.ts::Server._private' },
+      { name: 'notExported', kind: 'function', line: 18, endLine: 18, exported: false, doc: null,
+        qualname: 'notExported', id: 'src/app.ts::notExported' },
     ]);
 
     // `./util.js` on the wire is `./util.ts` on disk; `express` leaves the tree.

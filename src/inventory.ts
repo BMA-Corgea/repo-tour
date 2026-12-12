@@ -41,6 +41,11 @@ const LANGUAGE_BY_EXT: Record<string, string> = {
   '.css': 'css', '.scss': 'css', '.html': 'html', '.vue': 'vue', '.svelte': 'svelte',
 };
 
+/** The language the inventory gives a file of this path, by its extension, or null. */
+export function languageOfPath(file: string): string | null {
+  return LANGUAGE_BY_EXT[path.extname(file).toLowerCase()] ?? null;
+}
+
 /** Grammars we can actually parse in stage 3. Everything else inventories fine and extracts nothing. */
 export const PARSEABLE = new Set(['python', 'javascript', 'typescript', 'tsx']);
 
