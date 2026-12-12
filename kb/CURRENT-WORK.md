@@ -103,6 +103,8 @@ here and found via the reference table below.
 - **T-103** (feature) — A code name's dropped parts may be said aloud: 'slash api slash pick' for /api/pick — intake
 - **T-104** (bug) — autoSQL's stop 10 stays silent: the ear hears 'engine's env' as 'engine's end' — built on `fix/T-104-env-heard-as-end` (`d8a7ccd`, pushed), at refine; its spec_ready and merge are the owner's
 - **T-105** (bug) — An architecture stop reads 'It is imports demo.': a part that only imports gets… — intake
+- **T-106** (feature) — Every symbol carries the shared path::qualname name state-map uses (RT-2, Throu… — uat
+- **T-107** (feature) — repo-tour pr --json and a package export: the PR tour plan as data (RT-1, Throu… — uat
 
 ## Waiting on
 
@@ -113,6 +115,8 @@ here and found via the reference table below.
 - **T-81**, **T-89** and **T-90** wait at uat on the owner since 2026-12-08 (landed `40e1057`, `122cf84` and
   `2670b1b` under GA-28). Their accepts are his, and each `uat.md` says what to look at. No page was sent, because he
   was away. **T-100** waits on his call about the H.264 level. **T-55**, **T-68** and **T-88** are parked for the owner.
+- **T-106** — waiting at spec_ready on human:owner since 2026-12-12
+- **T-107** — landed `7648e90` (GA-29); waits at uat for the owner's accept since 2026-12-12. `.autodev/evidence/T-107/uat.md` says how to see it work
 
 ## Recent past (~15 items / ~30 days)
 
