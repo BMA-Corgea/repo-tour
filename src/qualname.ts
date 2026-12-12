@@ -13,9 +13,12 @@
  * holds it in TypeScript), then `:<column>` in TypeScript for two on one line.
  *
  * Not named here (state-map names them in production files only, as T-58 boxes): a callback handed
- * over at module level, `x.y = function`, an object returned or kept in a local, `() => ({…})`.
- * They are transparent: a function inside one is named as if it were not there, which is how
- * state-map names it too. Mocha's and node:test's extra test words are not named either.
+ * over at module level, `x.y = function` and `x.y = {…}`, an object returned or kept in a local,
+ * `() => ({…})`. They are transparent: a function inside one is named as if it were not there,
+ * which is how state-map names it too. They still count when a name is used twice, as they do in
+ * state-map's `_split_repeats`: the walk records each as a ghost, with the name state-map gives it,
+ * and drops the ghosts once the repeats are split. Mocha's and node:test's extra test words are not
+ * named either.
  *
  * T-31/T-38: no walk here recurses, and none reads a node's cached child list. One cursor walks the
  * tree; each node's handler says, per child, how that child is read.
@@ -36,6 +39,8 @@ export interface Named {
   kind: DefinitionKind;
   /** a Python `@overload` stub: state-map gives it no function id; kept only so the digest can name it */
   stub: boolean;
+  /** a T-58 box this namer does not name: counted in the repeat split, then dropped (never in `FileNames`) */
+  ghost: boolean;
 }
 
 export interface FileNames {
@@ -113,8 +118,17 @@ function* namedChildren(n: SyntaxNode): Generator<SyntaxNode> {
   }
 }
 
+/**
+ * The column state-map gives a node, counted from 1: py-tree-sitter counts UTF-8 bytes, web-tree-sitter
+ * UTF-16 units, so the line's text before the node is measured in bytes.
+ */
+function byteColumn(node: SyntaxNode, source: string): number {
+  const col = node.startPosition.column;
+  return Buffer.byteLength(source.slice(node.startIndex - col, node.startIndex), 'utf8') + 1;
+}
+
 /** state-map's `_split_repeats`: one qualname twice in a file gets `@<outer line>`, then `:<column>` if still twice. */
-function splitRepeats(group: Named[], keep: (n: Named) => boolean, columns: boolean): void {
+function splitRepeats(group: Named[], keep: (n: Named) => boolean, columns: SyntaxNode | null): void {
   const count = new Map<string, number>();
   for (const d of group) count.set(d.qual, (count.get(d.qual) ?? 0) + 1);
   const moved: Named[] = [];
@@ -124,15 +138,18 @@ function splitRepeats(group: Named[], keep: (n: Named) => boolean, columns: bool
       moved.push(d);
     }
   }
-  if (!columns) return;
+  if (columns === null) return;
   const again = new Map<string, number>();
   for (const d of moved) again.set(d.qual, (again.get(d.qual) ?? 0) + 1);
+  let source: string | null = null;
   for (const d of moved) {
-    if ((again.get(d.qual) ?? 0) > 1) d.qual = `${d.qual}:${d.node.startPosition.column + 1}`;
+    if ((again.get(d.qual) ?? 0) > 1) d.qual = `${d.qual}:${byteColumn(d.node, source ??= columns.text)}`;
   }
 }
 
-function finish(all: Named[]): FileNames {
+/** The named definitions, ghosts dropped, and each by its own node. */
+function finish(found: Named[]): FileNames {
+  const all = found.filter((d) => !d.ghost);
   const byNode = new Map<string, Named>();
   for (const d of all) byNode.set(nodeKey(d.node), d);
   return { all, byNode };
@@ -186,7 +203,7 @@ export function pythonNames(root: SyntaxNode, rel: string): FileNames {
       const name = nameNode.text;
       const qual = prefix + name;
       if (node.type === 'class_definition') {
-        all.push({ node, outer, qual, name, kind: 'class', stub: false });
+        all.push({ node, outer, qual, name, kind: 'class', stub: false, ghost: false });
         return { k: 'body', how: { k: 'walk', prefix: `${qual}.`, inClass: true } };
       }
       let stub = false;
@@ -198,7 +215,7 @@ export function pythonNames(root: SyntaxNode, rel: string): FileNames {
         }
       }
       const kind: DefinitionKind = isTest && name.startsWith('test') ? 'test' : inClass ? 'method' : 'function';
-      all.push({ node, outer, qual, name, kind, stub });
+      all.push({ node, outer, qual, name, kind, stub, ghost: false });
       if (stub) return null; // (T-58) an @overload stub never runs: no box, and nothing under it is walked
       return { k: 'body', how: { k: 'walk', prefix: `${qual}.<locals>.`, inClass: false } };
     }
@@ -215,8 +232,8 @@ export function pythonNames(root: SyntaxNode, rel: string): FileNames {
   drive(root, { k: 'walk', prefix: '', inClass: false } as PyHow, enter, pick);
   const fns = all.filter((d) => d.kind !== 'class' && !d.stub);
   // (a test pytest collects, defined twice in its file: the second hides the first, and keeps its node id)
-  splitRepeats(fns, (d) => isTest && d.name.startsWith('test'), false);
-  splitRepeats(all.filter((d) => d.kind === 'class'), () => false, false);
+  splitRepeats(fns, (d) => isTest && d.name.startsWith('test'), null);
+  splitRepeats(all.filter((d) => d.kind === 'class'), () => false, null);
   for (const d of all) if (d.stub) d.qual = `${d.qual}@${d.outer.startPosition.row + 1}`;
   return finish(all);
 }
@@ -230,17 +247,27 @@ const TESTS = new Set(['it', 'test', 'bench']);
 const SUITES = new Set(['describe', 'suite']);
 const HOOKS = new Set(['beforeEach', 'afterEach', 'beforeAll', 'afterAll']);
 const WRAPS = new Set(['parenthesized_expression', 'as_expression', 'satisfies_expression', 'non_null_expression']);
-const DOTTED = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/;
+/** state-map's DOTTED: Python's `\w` takes any letter or digit, not only ASCII ones */
+const DOTTED = /^[A-Za-z_$][\p{L}\p{N}_$]*(\.[A-Za-z_$][\p{L}\p{N}_$]*)+$/u;
 const RUNS_NOW = new Set(['forEach', 'map', 'filter', 'reduce', 'reduceRight', 'some', 'every', 'find', 'findIndex',
   'findLast', 'findLastIndex', 'flatMap', 'sort', 'toSorted']);
 const ESCAPES: Record<string, string> = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', '0': '\0' };
 
-/** state-map's `_string`: a string or template literal's value, as the program sees it. */
+/** One escaped code point, or the escape as written when there is no such code point (`\u{110000}`). */
+function codePoint(written: string, hex: string): string {
+  const code = parseInt(hex, 16);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : written;
+}
+
+/**
+ * state-map's `_string`: a string or template literal's value, as the program sees it. (An escape past
+ * U+10FFFF stops state-map's map with a ValueError; here it stays as written, so the file is still named.)
+ */
 function jsString(n: SyntaxNode | null): string | null {
   if (!n || (n.type !== 'string' && n.type !== 'template_string')) return null;
-  return n.text.slice(1, -1).replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[^]|\n)/g, (_m, e: string) => {
-    if (e.length > 1 && e[0] === 'u') return String.fromCodePoint(parseInt(e[1] === '{' ? e.slice(2, -1) : e.slice(1), 16));
-    if (e.length > 1 && e[0] === 'x') return String.fromCodePoint(parseInt(e.slice(1), 16));
+  return n.text.slice(1, -1).replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[^]|\n)/g, (m: string, e: string) => {
+    if (e.length > 1 && e[0] === 'u') return codePoint(m, e[1] === '{' ? e.slice(2, -1) : e.slice(1));
+    if (e.length > 1 && e[0] === 'x') return codePoint(m, e.slice(1));
     if (e === '\n') return '';
     return ESCAPES[e] ?? e;
   });
@@ -281,11 +308,17 @@ function isRequire(n: SyntaxNode): boolean {
   return name.type === 'identifier' || name.type === 'object_pattern';
 }
 
+/** The box a walk is inside: state-map's `Func`, as far as names need it. */
 interface Owner {
   qual: string;
-  /** a T-58 box (here: a member of a module-level `const X = {…} as const`): hidden from the names below it */
+  /** a T-58 box: hidden from the names below it (state-map's `Func.hide`) */
   hide: boolean;
+  /** the box it was made in (state-map's `Func.up`) */
   up: Owner | null;
+  /** the class a method or a function-valued field belongs to (state-map's `Func.cls`): what `this` is in it */
+  cls: string | null;
+  /** its own node: a `return` is its own when this is the nearest function above it */
+  node: SyntaxNode;
 }
 
 /** state-map's `_qual`: a function inside a hidden box keeps the name it would have without it. */
@@ -294,16 +327,78 @@ function qualOf(owner: Owner | null, name: string): string {
   return owner ? `${owner.qual}.<locals>.${name}` : name;
 }
 
+/** state-map's `_last_name`: the last name in an expression (`app` in app.get, `route` in router.route('/x').get). */
+function lastName(start: SyntaxNode | null): string {
+  let n = start;
+  for (;;) {
+    n = unwrap(n);
+    if (!n) return '<value>';
+    if (n.type === 'identifier' || n.type === 'this' || n.type === 'property_identifier') return n.text;
+    if (n.type === 'member_expression') return n.childForFieldName('property')?.text ?? '';
+    if (n.type !== 'call_expression' && n.type !== 'new_expression') return '<value>';
+    n = n.childForFieldName('function') ?? n.childForFieldName('constructor');
+  }
+}
+
+/**
+ * state-map's `_passed_name`: a callback handed over at module level is named by where it goes. The name the
+ * call's result is kept in plus the method (Q.superRefine), else the callee's last two names (app.get), or the
+ * function called (setTimeout(...)).
+ */
+function passedName(call: SyntaxNode): string {
+  const fn = unwrap(call.childForFieldName('function') ?? call.childForFieldName('constructor'));
+  if (!fn) return '<callback>';
+  let up = call;
+  for (;;) {
+    const p = up.parent;
+    if (!p) break;
+    if ((p.type === 'member_expression' && same(p.childForFieldName('object'), up)) ||
+      (p.type === 'call_expression' && same(p.childForFieldName('function'), up)) ||
+      WRAPS.has(p.type) || p.type === 'await_expression') {
+      up = p;
+      continue;
+    }
+    break;
+  }
+  const p = up.parent;
+  const keptName = p && p.type === 'variable_declarator' && same(p.childForFieldName('value'), up)
+    ? p.childForFieldName('name') : null;
+  const kept = keptName && keptName.type === 'identifier' ? keptName.text : '';
+  if (fn.type !== 'member_expression') return kept || `${lastName(fn)}(...)`;
+  const method = fn.childForFieldName('property')?.text ?? '';
+  return kept ? `${kept}.${method}` : `${lastName(fn.childForFieldName('object'))}.${method}`;
+}
+
+/** state-map's `_own_return`: the return is the box's own, not a callback's inside it. */
+function ownReturn(n: SyntaxNode, owner: Owner): boolean {
+  let p = n.parent;
+  while (p && !FUNCS.has(p.type) && !DECLS.has(p.type) && p.type !== 'method_definition') p = p.parent;
+  return p !== null && same(p, owner.node);
+}
+
+/** How a function box is made (state-map's `_func` arguments). */
+interface FuncSpec {
+  qual: string;
+  name: string;
+  outer: SyntaxNode;
+  up: Owner | null;
+  kind: DefinitionKind;
+  hide: boolean;
+  /** recorded only to count in the repeat split: a T-58 box this namer does not name */
+  ghost: boolean;
+  cls: string | null;
+  /** how a computed key (`[k()]() {}`) is read: as the owner's */
+  key: JsHow | null;
+}
+
 /** How a JavaScript or TypeScript node is read (each is one of state-map's readers, named in its comment below). */
 type JsHow =
   | { k: 'walk'; owner: Owner | null; suite: string[] }
-  | { k: 'func'; qual: string; name: string; outer: SyntaxNode; up: Owner | null; kind: DefinitionKind; hide: boolean;
-    key: JsHow | null }
+  | ({ k: 'func' } & FuncSpec)
   | { k: 'callback'; owner: Owner | null; suite: string[] }
-  | { k: 'hidden'; owner: Owner | null }
   | { k: 'towards'; target: SyntaxNode; then: JsHow }
-  | { k: 'object'; name: string; owner: Owner | null; isNew: boolean }
-  | { k: 'pair'; name: string; owner: Owner | null; isNew: boolean }
+  | { k: 'object'; name: string; owner: Owner | null; isNew: boolean; ghost: boolean }
+  | { k: 'pair'; name: string; owner: Owner | null; isNew: boolean; ghost: boolean }
   | { k: 'klass'; owner: Owner | null; given: string | null; outer: SyntaxNode | null }
   | { k: 'declarator'; owner: Owner | null }
   | { k: 'open'; rule: JsRule };
@@ -312,12 +407,13 @@ type JsHow =
 type JsRule =
   | { k: 'named'; how: JsHow } // every named child
   | { k: 'only'; node: SyntaxNode; how: JsHow } // one child
-  | { k: 'fields'; fields: string[]; how: JsHow; key: JsHow | null } // the children in these fields (and a computed key)
+  // the children in these fields (the body by `body` when given, and a computed key by `key`)
+  | { k: 'fields'; fields: string[]; how: JsHow; key: JsHow | null; body: JsHow | null }
   | { k: 'namedExcept'; pat: SyntaxNode | null; how: JsHow }
   | { k: 'towards'; target: SyntaxNode; then: JsHow }
-  | { k: 'object'; name: string; owner: Owner | null; isNew: boolean }
+  | { k: 'object'; name: string; owner: Owner | null; isNew: boolean; ghost: boolean }
   | { k: 'pair'; keyNode: SyntaxNode; value: SyntaxNode | null; inner: SyntaxNode | null; name: string; key: string;
-    pairNode: SyntaxNode; owner: Owner | null; isNew: boolean }
+    pairNode: SyntaxNode; owner: Owner | null; isNew: boolean; ghost: boolean }
   | { k: 'members'; qual: string; owner: Owner | null }
   | { k: 'testCall'; each: boolean; fn: SyntaxNode; argsNode: SyntaxNode | null; cb: SyntaxNode; step: JsHow;
     owner: Owner | null; suite: string[] };
@@ -325,8 +421,14 @@ type JsRule =
 const jsWalk = (owner: Owner | null, suite: string[] = []): JsHow => ({ k: 'walk', owner, suite });
 
 function jsFunc(qual: string, name: string, outer: SyntaxNode, up: Owner | null, kind: DefinitionKind,
-  hide = false, key: JsHow | null = null): JsHow {
-  return { k: 'func', qual, name, outer, up, kind, hide, key };
+  more: Partial<Pick<FuncSpec, 'hide' | 'ghost' | 'cls' | 'key'>> = {}): JsHow {
+  return { k: 'func', qual, name, outer, up, kind, hide: more.hide ?? false, ghost: more.ghost ?? false,
+    cls: more.cls ?? null, key: more.key ?? null };
+}
+
+/** Down to the object `obj` (through `(…)`, `as const`, …), read there as state-map's `_object`. */
+function jsObject(obj: SyntaxNode, name: string, owner: Owner | null, isNew: boolean, ghost: boolean): JsHow {
+  return { k: 'towards', target: obj, then: { k: 'object', name, owner, isNew, ghost } };
 }
 
 /** state-map's `_test_call`, for Vitest's words: undefined when the call is not a test, a suite or a hook. */
@@ -371,18 +473,18 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
 
         // state-map's `_func`: a box of its own; its parameters and body are its own.
         case 'func': {
-          all.push({ node: n, outer: how.outer, qual: how.qual, name: how.name, kind: how.kind, stub: false });
-          const self: Owner = { qual: how.qual, hide: how.hide, up: how.up };
-          return { k: 'fields', fields: ['parameters', 'body'], how: jsWalk(self), key: how.key };
+          all.push({ node: n, outer: how.outer, qual: how.qual, name: how.name, kind: how.kind, stub: false,
+            ghost: how.ghost });
+          const self: Owner = { qual: how.qual, hide: how.hide, up: how.up, cls: how.cls, node: n };
+          // (T-58) () => ({ push() {…} }): the object's functions are boxes of their own, self.push
+          const body = prod && how.kind !== 'test' && how.kind !== 'hook' ? unwrap(n.childForFieldName('body')) : null;
+          return { k: 'fields', fields: ['parameters', 'body'], how: jsWalk(self), key: how.key,
+            body: body && body.type === 'object' ? jsObject(body, how.qual, self, true, true) : null };
         }
 
         // An unnamed callback: transparent, its body is its owner's (its parameters are not walked).
         case 'callback':
-          return { k: 'fields', fields: ['body'], how: jsWalk(how.owner, how.suite), key: null };
-
-        // A T-58 box this ticket does not name (a module-level callback): its parameters and body are walked as its owner's.
-        case 'hidden':
-          return { k: 'fields', fields: ['parameters', 'body'], how: jsWalk(how.owner), key: null };
+          return { k: 'fields', fields: ['body'], how: jsWalk(how.owner, how.suite), key: null, body: null };
 
         // Down through wrappers (`(…)`, `as const`, `satisfies`, `!`) to `target`, then `then` there.
         case 'towards':
@@ -392,9 +494,9 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
           }
           return { k: 'towards', target: how.target, then: how.then };
 
-        // state-map's `_object` for a module-level `const NAME = {…}`: its functions are NAME.key, an object in it NAME.key.inner.
+        // state-map's `_object`: its functions are NAME.key, an object in it NAME.key.inner.
         case 'object':
-          return { k: 'object', name: how.name, owner: how.owner, isNew: how.isNew };
+          return { k: 'object', name: how.name, owner: how.owner, isNew: how.isNew, ghost: how.ghost };
 
         case 'pair': {
           const k = n.childForFieldName('key');
@@ -402,7 +504,7 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
           if (!k) return null;
           const key = k.type === 'string' ? (jsString(k) ?? k.text) : k.text;
           return { k: 'pair', keyNode: k, value: v, inner: unwrap(v), name: how.name, key, pairNode: n, owner: how.owner,
-            isNew: how.isNew };
+            isNew: how.isNew, ghost: how.ghost };
         }
 
         // state-map's `_class`: methods and function-valued fields are `<class>.<name>`.
@@ -410,8 +512,9 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
           const nameNode = n.childForFieldName('name');
           const name = nameNode ? nameNode.text : how.given ?? '<anonymous>';
           const qual = qualOf(how.owner, name);
-          all.push({ node: n, outer: how.outer ?? n, qual, name, kind: 'class', stub: false });
-          return { k: 'fields', fields: ['body'], how: { k: 'open', rule: { k: 'members', qual, owner: how.owner } }, key: null };
+          all.push({ node: n, outer: how.outer ?? n, qual, name, kind: 'class', stub: false, ghost: false });
+          return { k: 'fields', fields: ['body'], how: { k: 'open', rule: { k: 'members', qual, owner: how.owner } },
+            key: null, body: null };
         }
 
         // state-map's `_declarator`.
@@ -431,11 +534,11 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
             step = jsFunc(qualOf(owner, name), name, outer, owner, 'function');
           } else if (CLASSES.has(value.type)) {
             step = { k: 'klass', owner, given: name, outer };
-          } else if (obj && obj.type === 'object' && owner === null) {
-            // a module-level `const X = {…}`; through `as const` it is a T-58 box, hidden from the names inside it
-            step = { k: 'towards', target: obj, then: { k: 'object', name: qualOf(owner, name), owner, isNew: !same(obj, value) } };
+          } else if (obj && obj.type === 'object' && (owner === null || prod)) {
+            // A module-level `const X = {…}` is named, its members X.key; through `as const` they are T-58 boxes, hidden
+            // from the names inside them. (T-58) One kept in a local in production code is a box this namer does not name.
+            step = jsObject(obj, qualOf(owner, name), owner, owner !== null || !same(obj, value), owner !== null);
           } else {
-            // (an object kept in a local, in production code: a T-58 box this ticket does not name)
             step = jsWalk(owner);
           }
           return { k: 'only', node: value, how: step };
@@ -473,24 +576,52 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
           }
           if (FUNCS.has(t)) {
             const call = n.parent?.type === 'arguments' ? n.parent.parent : null;
-            how = owner === null && prod && call && !runsNow(call)
-              ? { k: 'hidden', owner: null } // (T-58: a module-level callback)
-              : { k: 'callback', owner, suite };
+            if (owner === null && prod && call && !runsNow(call)) {
+              // (T-58) a callback handed over at module level: a box named by its own name, else by where it goes
+              const own = n.childForFieldName('name');
+              const qual = own ? own.text : passedName(call);
+              how = jsFunc(qual, qual.slice(qual.lastIndexOf('.') + 1), n, null, 'function', { hide: true, ghost: true });
+              continue;
+            }
+            how = { k: 'callback', owner, suite };
             continue;
+          }
+          if (t === 'assignment_expression' && prod) {
+            // (T-58) res.send = function () {…}, Foo.prototype.bar = …, module.exports = { a() {…} }: boxes named as
+            // written (this.m in a method: <its class>.m), which this namer does not name
+            const left = n.childForFieldName('left');
+            const right = n.childForFieldName('right');
+            const value = unwrap(right);
+            if (left?.type === 'member_expression' && DOTTED.test(left.text) && right && value &&
+              (FUNCS.has(value.type) || value.type === 'object')) {
+              const outer = n.parent?.type === 'expression_statement' ? n.parent : n;
+              const lt = left.text;
+              let seen = owner;
+              while (seen && seen.hide) seen = seen.up;
+              const here = owner === null ? null
+                : owner.cls !== null ? owner.cls
+                  : owner.qual.includes('.prototype.') ? owner.qual.split('.prototype.')[0]!
+                    : seen ? seen.qual : null;
+              const qual = lt.startsWith('this.') && here ? `${here}.${lt.slice(5)}` : qualOf(owner, lt);
+              const then = FUNCS.has(value.type)
+                ? jsFunc(qual, left.childForFieldName('property')?.text ?? '', outer, owner, 'function',
+                  { hide: true, ghost: true })
+                : jsObject(value, qual, owner, true, true);
+              return { k: 'only', node: right, how: { k: 'towards', target: value, then } };
+            }
+          }
+          if (t === 'return_statement' && owner !== null && prod && ownReturn(n, owner)) {
+            // (T-58) return { push() {…} }: createCart.push, a box this namer does not name
+            let first: SyntaxNode | null = null;
+            for (const c of namedChildren(n)) { first = c; break; }
+            const value = unwrap(first);
+            if (first && value && value.type === 'object') {
+              return { k: 'only', node: first, how: jsObject(value, owner.qual, owner, true, true) };
+            }
           }
           if (t === 'call_expression' && isTest) {
             const handled = testCall(n, owner, suite);
             if (handled !== undefined) return handled;
-          }
-          if (t === 'assignment_expression' && prod) {
-            // (T-58) res.send = function () {…}, module.exports = {…}: boxes this ticket does not name; what is in them is
-            // named as its owner's, as state-map names it
-            const left = n.childForFieldName('left');
-            const right = n.childForFieldName('right');
-            const value = unwrap(right);
-            if (left?.type === 'member_expression' && DOTTED.test(left.text) && value && FUNCS.has(value.type) && right) {
-              return { k: 'only', node: right, how: { k: 'towards', target: value, then: { k: 'hidden', owner } } };
-            }
           }
           return { k: 'named', how: jsWalk(owner, suite) };
         }
@@ -505,6 +636,7 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
       case 'only':
         return same(c, rule.node) ? rule.how : null;
       case 'fields':
+        if (field === 'body' && rule.body) return rule.body;
         if (field !== null && rule.fields.includes(field)) return rule.how;
         if (rule.key && field === 'name' && c.type === 'computed_property_name') return rule.key;
         return null;
@@ -515,41 +647,39 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
         return c.startIndex <= rule.target.startIndex && c.endIndex >= rule.target.endIndex && c.isNamed
           ? { k: 'towards', target: rule.target, then: rule.then } : null;
       case 'object': {
-        const { name, owner, isNew } = rule;
+        const { name, owner, isNew, ghost } = rule;
         const up = isNew ? owner : null;
         if (!c.isNamed) return null;
-        if (c.type === 'pair') return { k: 'pair', name, owner, isNew };
+        if (c.type === 'pair') return { k: 'pair', name, owner, isNew, ghost };
         if (c.type === 'method_definition') {
           const k = c.childForFieldName('name');
           if (!k) return null;
           const key = k.type === 'string' ? (jsString(k) ?? k.text) : k.text;
-          return jsFunc(`${name}.${key}`, key, c, up, 'function', isNew, jsWalk(owner));
+          return jsFunc(`${name}.${key}`, key, c, up, 'function', { hide: isNew, ghost, key: jsWalk(owner) });
         }
         if (c.type === 'shorthand_property_identifier') return null;
         return jsWalk(owner);
       }
       case 'pair': {
-        const { keyNode: k, value: v, inner, name, key, owner, isNew } = rule;
+        const { keyNode: k, value: v, inner, name, key, owner, isNew, ghost } = rule;
         const up = isNew ? owner : null;
         if (same(c, k)) return k.type === 'computed_property_name' ? jsWalk(owner) : null;
         if (!v || !same(c, v)) return null;
-        if (FUNCS.has(v.type)) return jsFunc(`${name}.${key}`, key, rule.pairNode, up, 'function', isNew);
-        if (inner && inner.type === 'object') {
-          return { k: 'towards', target: inner, then: { k: 'object', name: `${name}.${key}`, owner, isNew } };
-        }
+        if (FUNCS.has(v.type)) return jsFunc(`${name}.${key}`, key, rule.pairNode, up, 'function', { hide: isNew, ghost });
+        if (inner && inner.type === 'object') return jsObject(inner, `${name}.${key}`, owner, isNew, ghost);
         return jsWalk(owner);
       }
       case 'members': {
         const { qual, owner } = rule;
         if (c.type === 'method_definition') {
           const mName = c.childForFieldName('name')?.text;
-          return mName === undefined ? null : jsFunc(`${qual}.${mName}`, mName, c, null, 'method');
+          return mName === undefined ? null : jsFunc(`${qual}.${mName}`, mName, c, null, 'method', { cls: qual });
         }
         if (c.type === 'public_field_definition' || c.type === 'field_definition') {
           const fName = (c.childForFieldName('name') ?? c.childForFieldName('property'))?.text;
           const v = c.childForFieldName('value');
           if (fName === undefined || !v) return null;
-          const step = FUNCS.has(v.type) ? jsFunc(`${qual}.${fName}`, fName, c, null, 'method') : jsWalk(owner);
+          const step = FUNCS.has(v.type) ? jsFunc(`${qual}.${fName}`, fName, c, null, 'method', { cls: qual }) : jsWalk(owner);
           return { k: 'open', rule: { k: 'only', node: v, how: step } };
         }
         return null; // (static blocks, signatures, index signatures: state-map reads none of them)
@@ -564,8 +694,8 @@ export function jsNames(root: SyntaxNode, rel: string): FileNames {
 
   drive(root, jsWalk(null), enter, pick);
   if (!isTest) { // (two tests of one name: Vitest's own "name #2" keeps them apart)
-    splitRepeats(all.filter((d) => d.kind !== 'class'), () => false, true);
-    splitRepeats(all.filter((d) => d.kind === 'class'), () => false, true);
+    splitRepeats(all.filter((d) => d.kind !== 'class'), () => false, root);
+    splitRepeats(all.filter((d) => d.kind === 'class'), () => false, root);
   }
   return finish(all);
 }

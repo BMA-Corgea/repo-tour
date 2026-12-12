@@ -189,7 +189,6 @@ export async function digest(rootInput: string, opts: DigestOptions = {}): Promi
       ensureSafeDir(outDir, filesDir);
       ensureSafeDir(outDir, tiersDir);
 
-      writeFileSafely(outDir, 'digest.json', JSON.stringify(manifest, null, 2));
       writeFileSafely(outDir, 'graph.json', JSON.stringify(graph, null, 2));
       writeFileSafely(outDir, 'ranked.json', JSON.stringify(ranked, null, 2));
       // The path->hash index the NEXT run diffs against (criterion 6).
@@ -214,6 +213,9 @@ export async function digest(rootInput: string, opts: DigestOptions = {}): Promi
         };
         writeFileSafely(filesDir, `${file.sha256}.json`, JSON.stringify(payload, null, 2));
       }
+      // T-106: the manifest goes last. Its schema vouches for the blobs, so a write cut short (a full disk, a
+      // Ctrl-C) leaves the last complete run's manifest: a v1 one over v1 blobs is still refused, never read as v2.
+      writeFileSafely(outDir, 'digest.json', JSON.stringify(manifest, null, 2));
     } catch (err) {
       if (!(err instanceof CacheWriteRefused)) throw err;
       cacheWrite = { written: false, reason: err.message };

@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { digest, SCHEMA_VERSION } from '../src/digest.js';
 import { nameDefinitions } from '../src/extract.js';
+import { loadCheckpoint } from '../src/checkpoint.js';
 import { runPrFlow } from '../src/prflow.js';
 import type { Definition, SymbolRecord } from '../src/types.js';
 
@@ -37,9 +38,11 @@ async function symbolsOf(files: Record<string, string>): Promise<Map<string, Sym
 const ids = (defs: Definition[], ...kinds: Definition['kind'][]): string[] =>
   defs.filter((d) => kinds.length === 0 || kinds.includes(d.kind)).map((d) => d.id).sort();
 
-/** 1-based column of the first `needle` on `line` (1-based) of `text`. */
-const col = (text: string, line: number, needle: string, from = 0): number =>
-  (text.split('\n')[line - 1] ?? '').indexOf(needle, from) + 1;
+/** 1-based column, in UTF-8 bytes as state-map counts it, of the first `needle` from `from` on `line` (1-based) of `text`. */
+function col(text: string, line: number, needle: string, from = 0): number {
+  const l = text.split('\n')[line - 1] ?? '';
+  return Buffer.byteLength(l.slice(0, l.indexOf(needle, from)), 'utf8') + 1;
+}
 
 describe('T-106: digest symbols carry qualname and id', () => {
   it('every symbol has both, after the six fields it always had and in their order', async () => {
@@ -109,9 +112,9 @@ describe('T-106: Python rules the fixture does not hold', () => {
     const defs = await nameDefinitions('tests/test_shop.py', src);
     expect(ids(defs)).toEqual([
       'tests/test_shop.py::helper@10', 'tests/test_shop.py::helper@7',
-      'tests/test_shop.py::test_x', 'tests/test_shop.py::test_x',
+      'tests/test_shop.py::test_x', // (once: state-map keeps one box per id, the first)
     ]);
-    expect(defs.filter((d) => d.name === 'test_x').map((d) => d.kind)).toEqual(['test', 'test']);
+    expect(defs.filter((d) => d.name === 'test_x').map((d) => `${d.kind} ${d.line}`), 'the first test_x, once').toEqual(['test 1']);
     // the same source outside a test file: every repeat is split
     expect(ids(await nameDefinitions('shop/checks.py', src))).toEqual([
       'shop/checks.py::helper@10', 'shop/checks.py::helper@7', 'shop/checks.py::test_x@1', 'shop/checks.py::test_x@4',
@@ -129,7 +132,7 @@ describe('T-106: TypeScript and JavaScript rules the fixture does not hold', () 
   it('two of one name on one line get :<column>, and one on its own line only @<line>', async () => {
     const src = 'if (flag) { function go() {} } else { function go() {} }\nfunction go() {}\n';
     const first = col(src, 1, 'function go');
-    const second = col(src, 1, 'function go', first);
+    const second = col(src, 1, 'function go', src.indexOf('function go') + 1);
     expect(ids(await nameDefinitions('src/go.ts', src))).toEqual(
       [`src/go.ts::go@1:${first}`, `src/go.ts::go@1:${second}`, 'src/go.ts::go@2'].sort());
   });
@@ -205,6 +208,114 @@ describe('T-106: TypeScript and JavaScript rules the fixture does not hold', () 
   });
 });
 
+/**
+ * Review 1, finding 1: state-map gives a box to each T-58 shape this namer leaves unnamed, and counts it when it
+ * splits a repeated name. So a named function that shares its name with one is split too. Each expected list is
+ * what `state-map map` gave for the same source (review/p1, p11, p13): the ids repo-tour names, all of them in
+ * state-map's map, the hidden boxes' own ids aside.
+ */
+describe('T-106: a hidden box counts when a name is used twice, as in state-map', () => {
+  const cases: Array<{ why: string; file: string; src: string; named: string[]; symbols?: string[] }> = [
+    { why: 'a static method, and the same name assigned to the class', file: 'src/a.ts',
+      src: 'export class Order { static of() { return 1 } }\nOrder.of = function () { return 2 }\n',
+      named: ['src/a.ts::Order', 'src/a.ts::Order.of@1'], symbols: ['src/a.ts::Order', 'src/a.ts::Order.of@1'] },
+    { why: 'a method, and this.<name> assigned in the constructor', file: 'src/b.ts',
+      src: 'export class Shop {\n  constructor() { this.open = () => 1 }\n  open() { return 2 }\n}\n',
+      named: ['src/b.ts::Shop', 'src/b.ts::Shop.constructor', 'src/b.ts::Shop.open@3'],
+      symbols: ['src/b.ts::Shop', 'src/b.ts::Shop.constructor', 'src/b.ts::Shop.open@3'] },
+    { why: 'a function, and a callback of its name handed over at module level', file: 'src/c.ts',
+      src: 'export function handler() { return 1 }\napp.get(\'/\', function handler() { return 2 })\n',
+      named: ['src/c.ts::handler@1'], symbols: ['src/c.ts::handler@1'] },
+    { why: 'an object\'s method, and the same name assigned to the object', file: 'src/d.ts',
+      src: 'export const api = { get() { return 1 } }\napi.get = function () { return 2 }\n',
+      named: ['src/d.ts::api.get@1'] },
+    { why: 'a static method, and a callback passed to it at module level (named by where it goes)', file: 'src/bus.ts',
+      src: 'export class Bus {\n  static on(fn: () => void) { fn() }\n}\nBus.on(() => { console.log(\'ready\') })\n',
+      named: ['src/bus.ts::Bus', 'src/bus.ts::Bus.on@2'], symbols: ['src/bus.ts::Bus', 'src/bus.ts::Bus.on@2'] },
+    { why: 'an exported function, and a named callback of its name', file: 'src/server.js',
+      src: 'export function listen() { return 1 }\nserver.on(\'listening\', function listen() { return 2 })\n',
+      named: ['src/server.js::listen@1'], symbols: ['src/server.js::listen@1'] },
+    { why: 'this.<name> in a prototype method is the class\'s, as is <class>.<name>', file: 'src/tour.js',
+      src: 'function Tour() {}\nTour.prototype.start = function () { this.stop = function () { return 1 } }\n' +
+        'Tour.stop = function () { return 2 }\nexport class Tour2 { stop() { return 3 } }\n',
+      named: ['src/tour.js::Tour', 'src/tour.js::Tour2', 'src/tour.js::Tour2.stop'] },
+    { why: 'an object assigned over a nested one', file: 'src/assign.js',
+      src: 'export const app = {\n  routes: { list() { return 1 } },\n}\napp.routes = { list() { return 2 } }\n',
+      named: ['src/assign.js::app.routes.list@2'] },
+    { why: 'an object a method returns', file: 'src/ret.js',
+      src: 'export const a = {\n  b() { return { c() { return 1 } } },\n  b: { c() { return 2 } },\n}\n',
+      named: ['src/ret.js::a.b', 'src/ret.js::a.b.c@3'] },
+    { why: 'an object an arrow gives back, () => ({…})', file: 'src/arrow.js',
+      src: 'export const k = {\n  m: () => ({ n() { return 1 } }),\n  m: { n() { return 2 } },\n}\n',
+      named: ['src/arrow.js::k.m', 'src/arrow.js::k.m.n@3'] },
+    { why: 'an object kept in a local', file: 'src/local.js',
+      src: 'export function f() {\n  { class o { g() { return 1 } } }\n  const o = { g() { return 2 } }\n  return o\n}\n',
+      named: ['src/local.js::f', 'src/local.js::f.<locals>.o', 'src/local.js::f.<locals>.o.g@2'] },
+  ];
+  for (const c of cases) {
+    it(c.why, async () => {
+      expect(ids(await nameDefinitions(c.file, c.src)), 'nameDefinitions').toEqual(c.named);
+      if (c.symbols) {
+        const symbols = (await symbolsOf({ [c.file]: c.src })).get(c.file)!;
+        expect(symbols.map((s) => s.id).sort(), 'the digest\'s symbols').toEqual(c.symbols);
+      }
+    });
+  }
+
+  it('in a test file nothing is split, so no hidden box is counted there', async () => {
+    const src = 'export function handler() { return 1 }\napp.get(\'/\', function handler() { return 2 })\n';
+    expect(ids(await nameDefinitions('src/c.test.ts', src))).toEqual(['src/c.test.ts::handler']);
+  });
+});
+
+describe('T-106 review 1: names state-map reads the same way', () => {
+  it(':<column> counts UTF-8 bytes, as py-tree-sitter does (review/p1/src/e.ts)', async () => {
+    const src = 'const X = { /* é */ get v() { return 1 }, set v(x) {} };\nconst Y = { get w() { return 1 }, set w(x) {} };\n';
+    expect(ids(await nameDefinitions('src/e.ts', src))).toEqual(
+      ['src/e.ts::X.v@1:22', 'src/e.ts::X.v@1:44', 'src/e.ts::Y.w@2:13', 'src/e.ts::Y.w@2:35']);
+    expect([col(src, 1, 'get v'), col(src, 1, 'set v')], 'the oracle counts bytes too').toEqual([22, 44]);
+  });
+
+  it('an escape past U+10FFFF in a key is kept as written; the file is still read and named (review/p5)', async () => {
+    const src = "export function keep() { return 1 }\nexport const T = { '\\u{110000}': () => 1 }\nexport function alsoKept() { return 2 }\n";
+    expect(ids(await nameDefinitions('src/prod.ts', src))).toEqual(
+      ['src/prod.ts::T.\\u{110000}', 'src/prod.ts::alsoKept', 'src/prod.ts::keep']);
+    const root = fs.mkdtempSync(path.join(scratch, 'escape-'));
+    write(root, 'src/prod.ts', src);
+    const result = await digest(root, { write: false });
+    expect(result.manifest.unparsed, 'the file was dropped').toEqual([]);
+    expect(result.extracts[0]!.symbols.map((s) => s.id)).toEqual(['src/prod.ts::keep', 'src/prod.ts::T', 'src/prod.ts::alsoKept']);
+  });
+
+  it('a generator held in a declarator has the id state-map gives it, in the digest too (review/p12)', async () => {
+    const files = {
+      'src/gen.js': 'export var g = function* () { yield 1 }\nexport function g2() {}\nvar g = 2\n',
+      'src/gen2.js': 'export const h = function* () { yield 1 }\nfunction h() {}\n',
+    };
+    expect(ids(await nameDefinitions('src/gen.js', files['src/gen.js']))).toEqual(['src/gen.js::g', 'src/gen.js::g2']);
+    expect(ids(await nameDefinitions('src/gen2.js', files['src/gen2.js']))).toEqual(['src/gen2.js::h@1', 'src/gen2.js::h@2']);
+    const byFile = await symbolsOf(files);
+    expect(byFile.get('src/gen.js')!.map((s) => `${s.kind} ${s.id}`), 'the kind stays as it was').toEqual(
+      ['variable src/gen.js::g', 'function src/gen.js::g2', 'variable src/gen.js::g']);
+    expect(byFile.get('src/gen2.js')!.map((s) => `${s.kind} ${s.id}`)).toEqual(
+      ['variable src/gen2.js::h@1', 'function src/gen2.js::h@2']);
+  });
+
+  it('a language given that has no grammar here is an error, not an empty list', async () => {
+    await expect(nameDefinitions('a.ts', 'export function f() {}', 'ts' as never)).rejects.toThrow(
+      'nameDefinitions: no grammar for the language "ts"');
+    expect(ids(await nameDefinitions('a.ts', 'export function f() {}', 'typescript'))).toEqual(['a.ts::f']);
+  });
+
+  it('an id is listed once, at its first definition, as state-map keeps one box (review/p6)', async () => {
+    const py = 'import pytest\n\ndef test_a(): pass\ndef test_a(): pass\n';
+    expect((await nameDefinitions('tests/test_things.py', py)).map((d) => `${d.id} ${d.line}`)).toEqual(
+      ['tests/test_things.py::test_a 3']);
+    const js = "it('top', () => {})\ntest('top', () => {})\n";
+    expect((await nameDefinitions('src/t.test.ts', js)).map((d) => `${d.id} ${d.line}`)).toEqual(['src/t.test.ts::top 1']);
+  });
+});
+
 describe('T-106: the digest moves to schema v2', () => {
   function git(cwd: string, ...args: string[]): string {
     return execFileSync('git', ['-C', cwd, '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
@@ -249,6 +360,25 @@ describe('T-106: the digest moves to schema v2', () => {
     expect(symbols.map((s) => s.id).sort(), 'a blob kept from the v1 cache has no ids').toEqual([
       'shop/orders.py::Order', 'shop/orders.py::Order.total', 'src/cart.ts::Cart', 'src/cart.ts::Cart.put', 'src/cart.ts::add',
     ]);
+  });
+
+  it('a write cut short leaves the old manifest, so a v1 cache is still refused, never read as v2 (review/p10)', async () => {
+    if (process.getuid?.() === 0) return; // (root writes through a read-only folder)
+    const root = fs.mkdtempSync(path.join(scratch, 'v1cut-'));
+    write(root, 'src/cart.ts', 'export function add() {}\n');
+    await digest(root, { write: true });
+    const dir = path.join(root, '.repo-tour');
+    makeV1(dir);
+    write(root, 'src/cart.ts', 'export function add() {}\nexport function remove() {}\n'); // a new blob to write
+    fs.chmodSync(path.join(dir, 'files'), 0o555);
+    try {
+      await digest(root, { write: true }).catch(() => undefined);
+    } finally {
+      fs.chmodSync(path.join(dir, 'files'), 0o755);
+    }
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'digest.json'), 'utf8')).schemaVersion,
+      'the manifest says v2 over blobs with no ids').toBe(1);
+    expect(() => loadCheckpoint(root)).toThrow(/the digest on disk is schema v1; this build reads v2/);
   });
 
   it('pr on a v1 digest gives the existing refusal', async () => {
