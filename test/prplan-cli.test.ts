@@ -97,7 +97,7 @@ describe('T-107: repo-tour pr --json', () => {
     expect(fs.existsSync(calls), `a model program was started: ${fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : ''}`).toBe(false);
   }, 120_000);
 
-  it('--out FILE writes the plan there, prints nothing on stdout, and names the file on stderr', () => {
+  it('--out FILE writes the same bytes stdout gets, prints nothing on stdout, and names the file on stderr', () => {
     const out = path.join(scratch, 'plans', 'pair.json');
     const r = cli('pr', repo, '--base', 'base', '--head', 'head', '--json', '--no-interpret', '--out', out);
     expect(r.code, r.err).toBe(0);
@@ -106,7 +106,7 @@ describe('T-107: repo-tour pr --json', () => {
     const plan = JSON.parse(fs.readFileSync(out, 'utf8')) as PrPlan;
     expect(validate(SCHEMA, plan)).toEqual([]);
     const printed = cli('pr', repo, '--base', 'base', '--head', 'head', '--json', '--no-interpret');
-    expect(files(plan)).toEqual(files(JSON.parse(printed.out) as PrPlan));
+    expect(fs.readFileSync(out, 'utf8'), '--out and stdout differ').toBe(printed.out);
   }, 120_000);
 
   it('--json with --view is refused, exit 1, before anything runs', () => {
