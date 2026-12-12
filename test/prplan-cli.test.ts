@@ -116,6 +116,11 @@ describe('T-107: repo-tour pr --json', () => {
     expect(r.err).toMatch(/--json writes the plan, not a page/);
     expect(r.out).toBe('');
     expect(fs.existsSync(view)).toBe(false);
+    // a bare --view, last on the line, is refused the same way
+    const bare = cli('pr', repo, '--base', 'base', '--head', 'head', '--json', '--no-interpret', '--view');
+    expect(bare.code, 'a bare --view was not refused').toBe(1);
+    expect(bare.err).toMatch(/--json writes the plan, not a page/);
+    expect(bare.out).toBe('');
   }, 120_000);
 
   it('a ref that is not there exits 2; a repository with no digest exits 3, as pr does', () => {

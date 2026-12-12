@@ -44,7 +44,10 @@ export interface PrPlanRange {
   start: number;
   /** last head-side line, inclusive */
   end: number;
-  /** lines added here; 0 when lines were only removed, after line `start` */
+  /**
+   * lines added here; 0 when lines were only removed: after line `start`, or above line 1 when the removal was at the
+   * top of the file (git gives `+0,0`; `start` is then clamped to 1, as the page's tour does)
+   */
   added: number;
   removed: number;
 }

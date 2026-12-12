@@ -523,7 +523,7 @@ function prFailed(err: unknown, args: Args): void {
  * stderr so stdout is the JSON alone.
  */
 async function runPrJson(args: Args, root: string): Promise<void> {
-  if (args.view) {
+  if (args.view !== null) { // a bare --view is '' and is refused too
     console.error('repo-tour pr: --json writes the plan, not a page; leave out --view (or use --out FILE for the plan).');
     process.exit(1);
   }
