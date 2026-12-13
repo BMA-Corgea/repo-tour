@@ -105,6 +105,12 @@ here and found via the reference table below.
 - **T-105** (bug) — An architecture stop reads 'It is imports demo.': a part that only imports gets… — intake
 - **T-106** (feature) — Every symbol carries the shared path::qualname name state-map uses (RT-2, Throu… — uat
 - **T-107** (feature) — repo-tour pr --json and a package export: the PR tour plan as data (RT-1, Throu… — uat
+- **T-108** (bug) — prPlan: two calls sharing one cacheDir on a root with no digest can race — intake
+- **T-109** (bug) — prPlan ranges: a top-of-file removal, a binary diffed as text, a file turned sy… — intake
+- **T-110** (feature) — T-107 small follow-ups: interpreted flag, signal handlers in a library caller, … — intake
+- **T-111** (bug) — T-67's test calls claude -p live when .cache/interpret is cold — intake
+- **T-112** (feature) — T-106 follow-ups: Mocha and node:test naming, grammar versions shared with stat… — intake
+- **T-113** (bug) — llm: an uncaught EPIPE when the model program exits before reading its prompt — intake
 
 ## Waiting on
 
@@ -115,7 +121,8 @@ here and found via the reference table below.
 - **T-81**, **T-89** and **T-90** wait at uat on the owner since 2026-12-08 (landed `40e1057`, `122cf84` and
   `2670b1b` under GA-28). Their accepts are his, and each `uat.md` says what to look at. No page was sent, because he
   was away. **T-100** waits on his call about the H.264 level. **T-55**, **T-68** and **T-88** are parked for the owner.
-- **T-106** — waiting at spec_ready on human:owner since 2026-12-12
+- **T-106** — landed `f75e340` (GA-29); waits at uat for the owner's accept since 2026-12-12. Its spec gate was cleared
+  on-behalf, so the tracker's spec_ready line for it was stale.
 - **T-107** — landed `7648e90` (GA-29); waits at uat for the owner's accept since 2026-12-12. `.autodev/evidence/T-107/uat.md` says how to see it work
 
 ## Recent past (~15 items / ~30 days)
@@ -123,6 +130,11 @@ here and found via the reference table below.
 <!-- One line per completed item, WITH the why. Newest first. Prune from the
      bottom; the permanent record lives in tickets, events.jsonl, and wiki. -->
 
+- 2026-12-12 **Foreman run 2026-12-12 (Throughline phase 1, fm-throughline; GA-29): T-106 and T-107 landed**
+  (`f75e340`, `7648e90`, ledger `ce096d9`). Every symbol carries state-map's `path::qualname` id, and `repo-tour pr
+  --json` gives the PR tour plan as data. Why: Throughline's PR page is built on both. Built and tested in scratch
+  clones only; `dist/` here was not rebuilt and lags the source. Not pushed (the owner's). T-108 to T-113 hold their
+  reviews' follow-ups; this repo's `.autodev/` is gitignored, so those tickets live only on this disk. RESUME: `/home/corgea/Desktop/Coding Projects/throughline/.autodev/foreman/2026-12-12/RESUME.md`.
 - 2026-12-09 **T-59, T-63 and T-67 complete** (merges `237dfab`, `50d71d5`, `6ba0f11`; accepted 2026-11-17, GA-24).
   Why: a repository's names print in the terminal as text, a hostile `.gitattributes` or cache file can't make
   repo-tour read without end, and the `.repo-tour/` cache is never written through a committed link. Their release
