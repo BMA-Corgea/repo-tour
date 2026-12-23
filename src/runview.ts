@@ -84,6 +84,7 @@ button.tag:hover { background:var(--accent-soft, var(--chip)); }
 .about { margin:0 16px 28px; padding:14px 16px; border:1px solid var(--line); border-radius:6px; background:var(--bg); font-size:13px; line-height:1.6; color:var(--muted); }
 .about h2 { margin:0 0 6px; font-size:14px; color:var(--ink); }
 .about p { margin:0 0 6px; max-width:88ch; }
+.ghead { display:contents; }
 @media (max-width:900px) {
   #stage { --stage-h:min(54vh, 460px); }
   #side { position:static; }
@@ -91,7 +92,25 @@ button.tag:hover { background:var(--accent-soft, var(--chip)); }
   #guide .gnav { position:fixed; z-index:5; left:0; right:0; bottom:0; margin:0; padding:10px 16px calc(10px + env(safe-area-inset-bottom));
     background:var(--bg); border-top:1px solid var(--line); }
   #guide .gnav .btn { flex:1; min-height:44px; }
-  body { padding-bottom:72px; }
+  body { padding-bottom:72px; overflow-wrap:anywhere; }
+  /* the name of the stop is at the head of its code (the script puts it there), so both are on one screen */
+  .topbar { position:static; padding:8px 12px; }
+  .repoline .name, .crumb { min-width:0; }
+  #codepanel .ghead { display:block; flex:none; padding:5px 14px; border-bottom:1px solid var(--line); }
+  #codepanel .ghead h2 { margin:0; font:600 17px/1.3 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; letter-spacing:-0.01em; }
+  #codepanel .gstep { line-height:1.4; letter-spacing:0.04em; text-transform:uppercase; color:var(--muted); font-weight:600; }
+  #codepanel .filehead { flex:none; padding:6px 14px; gap:0 12px; }
+  /* a finger needs 44 px */
+  #skinpick, #tplay .btn, #path button, #code tr.fold button { min-height:44px; }
+  #skinpick { font-size:16px; }  /* under 16, a phone zooms in on the picker */
+  #path button { align-items:center; }
+  #code td { vertical-align:baseline; }
+  #code button.tag { position:relative; isolation:isolate; min-width:44px; min-height:44px; padding:0 10px; border-color:transparent; background:none; }
+  #code button.tag::before { content:''; position:absolute; inset:10px 0; z-index:-1; border:1px solid var(--accent); border-radius:12px; background:var(--bg); }
+  #code button.tag:hover::before { background:var(--accent-soft, var(--chip)); }
+  /* and an eye 13 */
+  .repoline .chip, #ghead .gstep, #filemeta, #code table.src, #code .tag, #code tr.fold button, .runhead .cmd, #path button, #path .x,
+  #guide .gwhere, #guide .gpath, #gtext code, #rows code, :root .layout .files.panel > h3 { font-size:13px; }
 }
 @media (max-width:600px) {
   .runhead { padding:14px 12px 12px; }
@@ -181,14 +200,63 @@ const RUN_SCRIPT = `
       tags[key] = true;
       td.appendChild(make('span', 'tag', { network: 'network', process: 'another program', database: 'database' }[t.kind] + (t.what ? ' \\u00b7 ' + t.what : '')));
     });
-    // the function's first line at the top, unless what ran would then be out of the pane
-    var head = $('L' + s.from), first = code.querySelector('tr.hit');
+    rest(s);
+  }
+
+  // On a phone the stop's name moves to the head of its code, and the list goes last in the page as it does on the screen.
+  var phone = window.matchMedia('(max-width:900px)'), panel = $('codepanel'), nav = $('gnext').parentNode, wide = window.innerWidth;
+  var EDGE = 6;  // px of the page left in sight over and under the panel
+  function place() {
+    var head = $('ghead'), files = $('path').parentNode, layout = files.parentNode, body = nav.parentNode;
+    if (phone.matches) { panel.insertBefore(head, code); layout.appendChild(files); }
+    else { body.insertBefore(head, body.firstChild); layout.insertBefore(files, layout.firstChild); panel.style.height = ''; }
+  }
+  /** How much of a phone's screen the code panel may take: all but the buttons, and the captions while they show. */
+  function room() {
+    var play = $('tplay');
+    return window.innerHeight - nav.offsetHeight - (play.classList.contains('on') ? play.offsetHeight + 10 : 0);
+  }
+  /** What the code panel holds above the stop's name: the line that names the file. */
+  function above() { return $('ghead').getBoundingClientRect().top - panel.getBoundingClientRect().top; }
+  /** Rest the pane on a stop's lines. */
+  function rest(s) {
+    var head = $('L' + s.from), hits = code.querySelectorAll('tr.hit'), first = hits[0];
     if (!head) return;
     var y = head.offsetTop - 8;
-    if (first && first.offsetTop - y > code.clientHeight * 0.7) y = first.offsetTop - Math.min(140, code.clientHeight / 3);
+    if (phone.matches) {
+      // from the function's first line to the last that ran: the panel grows for them, as far as the screen goes, and
+      // past that by the line that names the file, which bring() then leaves above the screen
+      panel.style.height = '';
+      var last = hits[hits.length - 1], usual = panel.offsetHeight, around = usual - code.clientHeight, most = Math.max(usual, room() - 2 * EDGE) - around;
+      if (first) {
+        var end = last.offsetTop + last.offsetHeight + 4, start = first.offsetTop - 4;
+        if (end - start > most) most += above();
+        if (end - y > most) y = Math.min(start, end - most);
+        if (end - y > usual - around) panel.style.height = Math.min(most, end - y) + around + 'px';
+      }
+    } else if (first && first.offsetTop - y > code.clientHeight * 0.7) {
+      // the function's first line at the top, unless what ran would then be out of the pane
+      y = first.offsetTop - Math.min(140, code.clientHeight / 3);
+    }
     code.scrollTop = Math.max(0, y);
     code.scrollLeft = 0;
   }
+  /** On a phone, the page itself goes to the stop when part of it is out of sight: its file, its name and its lines, or
+      its name and its lines when they need the whole screen. */
+  function bring() {
+    var r = panel.getBoundingClientRect(), top = r.top;
+    if (r.height > room() - 2 * EDGE + 1) top += above();
+    if (top < 0 || r.bottom > room()) window.scrollTo({ top: window.scrollY + top - EDGE, behavior: 'instant' });
+  }
+  if (phone.matches) place();
+  // a phone's address bar changes the height as the page scrolls: only a new width is a new layout
+  window.addEventListener('resize', function () {
+    if (window.innerWidth === wide) return;
+    wide = window.innerWidth;
+    var was = $('ghead').parentNode === panel;
+    if (was !== phone.matches) place();
+    if (was || phone.matches) rest(stops[i]);
+  });
 
   function row(dl, name, fill) {
     var d = make('div'), dd = make('dd');
@@ -218,7 +286,7 @@ const RUN_SCRIPT = `
 
   function show(n, opts) {
     if (n < 0 || n >= stops.length) return Promise.resolve({ index: i, seeked: false, superseded: false });
-    var before = motion ? motion.capture() : null, s = stops[n];
+    var before = motion ? motion.capture() : null, s = stops[n], opened = i < 0;
     i = n;
     show_file(s.file);
     light(s, n);
@@ -242,6 +310,8 @@ const RUN_SCRIPT = `
     s.lead.split('\\x60').forEach(function (t, i) { if (t) words.appendChild(i % 2 ? make('code', '', t) : document.createTextNode(t)); });
     words.appendChild(document.createTextNode(s.text.slice(s.lead.length)));
     facts(s);
+    // the stop's name can take more lines than the last one's did
+    if (phone.matches) { rest(s); if (!opened) bring(); }
     $('gbar').style.width = ((n + 1) / stops.length * 100) + '%';
     $('gback').disabled = n === 0;
     $('gnext').disabled = n === stops.length - 1;
@@ -394,8 +464,10 @@ export function renderRunView(run: RunPage): string {
   <div class="panel" id="side">
   <div id="guide" class="on">
     <div class="gbody">
-      <div class="gstep" id="gstep"></div>
-      <h2 id="gtitle"></h2>
+      <div class="ghead" id="ghead">
+        <div class="gstep" id="gstep"></div>
+        <h2 id="gtitle"></h2>
+      </div>
       <div class="gwhere" id="gwhere"></div>
       <p class="gpath" id="gpath"></p>
       <p class="changed" id="gchanged" hidden>This file has changed since the run. These are its lines as they were when they ran.</p>
