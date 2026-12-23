@@ -1,0 +1,209 @@
+/**
+ * T-115: `repo-tour run <repo> --ask "<question>" -- <command>`. Runs the command with the recorder in it, chooses the
+ * stops, and writes the page. The command's own output and exit code are left as they are: what repo-tour has to say
+ * goes to standard error, and only once the command has ended.
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inert } from './inert.js';
+import { buildStops, checkPlan, countRun, planRun, PlanRefused } from './runplan.js';
+import { decodeSource, readRun, recordRun, type Recording } from './runrecord.js';
+import { renderRunView } from './runview.js';
+import { shownCommand } from './scrub.js';
+
+export interface RunArgs { repo: string; ask: string | null; view: string | null; values: boolean; command: string[] }
+
+/** A command line that cannot be run; its message is for the person who typed it. */
+export class RunUsage extends Error {}
+
+/**
+ * The words after `run`. Strict, unlike the other commands' options: a mistyped `--no-values` that was ignored would
+ * put values on the page that the person meant to keep off it.
+ */
+export function parseRun(rest: string[]): RunArgs {
+  const args: RunArgs = { repo: '.', ask: null, view: null, values: true, command: [] };
+  const dashes = rest.indexOf('--');
+  if (dashes === -1 || dashes === rest.length - 1) throw new RunUsage('put the command to run after --, for example: repo-tour run . -- python app.py');
+  args.command = rest.slice(dashes + 1);
+  const options = rest.slice(0, dashes);
+  let repos = 0;
+  for (let i = 0; i < options.length; i++) {
+    const a = options[i]!;
+    const [, name, joined] = /^(--[a-z-]+)=([\s\S]*)$/.exec(a) ?? [null, a, undefined];
+    if (name === '--ask' || name === '--view') {
+      const v = joined ?? options[++i];
+      if (v === undefined || v.trim() === '') throw new RunUsage(name === '--ask' ? '--ask needs a question' : '--view needs a file');
+      if (name === '--ask') args.ask = v.replace(/\s+/g, ' ').trim(); else args.view = v;
+    } else if (a === '--no-values') args.values = false;
+    else if (a.startsWith('-')) throw new RunUsage(`there is no option ${a}`);
+    else if (++repos > 1) throw new RunUsage(`one repository at a time: ${args.repo} and ${a}`);
+    else args.repo = a;
+  }
+  return args;
+}
+
+export interface RunTour {
+  /** the command's own exit code, or 127 or 126 when it could not start */
+  code: number;
+  page: string | null;
+  /** plain lines for the person who ran it */
+  say: string[];
+  /** what the program printed, when it was asked for */
+  stdout: string; stderr: string;
+}
+export interface RunTourOptions extends RunArgs {
+  cwd?: string; env?: NodeJS.ProcessEnv; stdio?: 'inherit' | 'pipe';
+  /** where a page goes when `view` is null */
+  pages?: string;
+  maxCalls?: number;
+}
+
+function git(root: string, args: string[]): Buffer | null {
+  try { return execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 }); } catch { return null; }
+}
+
+const sameText = (a: string, b: string): boolean => a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n');
+
+/** Pages go into repo-tour's own cache, never into the repository that was run. */
+const ownPages = (): string => path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.cache', 'runs');
+
+function pageFile(o: RunTourOptions, root: string, at: Date): string {
+  if (o.view !== null) return path.resolve(o.cwd ?? process.cwd(), o.view);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const stamp = `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`;
+  const name = `${path.basename(root).replace(/[^\w.-]+/g, '-') || 'repo'}-${stamp}`;
+  const dir = o.pages ?? ownPages();
+  for (let n = 1; ; n++) {
+    const f = path.join(dir, `${name}${n === 1 ? '' : `-${n}`}.html`);
+    if (!fs.existsSync(f)) return f;
+  }
+}
+
+/** What the recording lacks, said plainly on the page. */
+export function notesOf(rec: Recording, values: boolean, importing: number): string[] {
+  const n = (x: number, one: string, many: string): string => (x === 1 ? one : many.replace('%', x.toLocaleString('en-US')));
+  const out = [values
+    ? 'Values are shown only for plain built-in types, and cut short. Anything whose name looks like a secret is hidden.'
+    : 'Values are turned off (--no-values).'];
+  if (importing) out.push(n(importing, 'One of the calls ran while a module was being imported.', '% of the calls ran while modules were being imported.'));
+  if (rec.threads > 1) out.push(`The code ran in ${rec.threads} threads. Stops are in the order their calls began.`);
+  if (rec.others) out.push(n(rec.others, 'Another Python process of this command also ran code of this repository. It is not counted here.', '% other Python processes of this command also ran code of this repository. They are not counted here.'));
+  if (rec.forks) out.push('The program copied itself (fork). The copies are not followed.');
+  if (rec.over) out.push(`The recording keeps the first ${rec.calls.length.toLocaleString('en-US')} calls. ${n(rec.over, 'One later call was', '% later calls were')} only counted.`);
+  if (rec.deep) out.push("The program reached Python's recursion limit, so some of its deepest calls may be missing.");
+  if (rec.stopped) out.push('The recording stopped before the program did: something else took over Python\'s tracing, such as a debugger, a coverage tool or an interrupt. Later calls are missing.');
+  if (!rec.complete) out.push('The program was cut off, so its last calls may be missing.');
+  out.push('It follows the Python code of this repository in one process. It does not follow C code, the inside of other packages, or other programs the command starts.');
+  return out;
+}
+
+function whyNone(none: 'no-python' | 'old-python' | 'no-calls', rec: Recording | undefined, root: string): string[] {
+  if (none === 'old-python') return ['No tour: this Python is too old. The recorder needs Python 3.9 or later.'];
+  if (none === 'no-python') {
+    return ['No tour: no Python program was recorded. repo-tour run records Python programs only, for now.',
+      'If this is one, check that it is not started with -I, -E or -S, which keep the recorder out.'];
+  }
+  // the package that ran came from somewhere else: an installed copy, most often
+  const own = new Set<string>();
+  for (const base of [root, path.join(root, 'src'), path.join(root, 'lib')]) {
+    try {
+      for (const e of fs.readdirSync(base, { withFileTypes: true })) {
+        if (e.isDirectory() && fs.existsSync(path.join(base, e.name, '__init__.py'))) own.add(e.name);
+        else if (e.isFile() && e.name.endsWith('.py')) own.add(e.name.slice(0, -3));
+      }
+    } catch { /* no such folder */ }
+  }
+  const other = [...(rec?.modules ?? [])].find(([name, file]) => own.has(name) && !path.resolve(file).startsWith(root + path.sep));
+  if (other) {
+    return [`No tour: the program used another copy of ${other[0]}, at ${other[1]}, not the one in ${root}.`,
+      'Install this one into the same Python first, for example: python -m pip install -e .'];
+  }
+  return [`No tour: the program ran, but no function in ${root} did.`];
+}
+
+export async function runTour(o: RunTourOptions): Promise<RunTour> {
+  const cwd = o.cwd ?? process.cwd();
+  const given = path.resolve(cwd, o.repo);
+  if (!fs.existsSync(given) || !fs.statSync(given).isDirectory()) throw new RunUsage(`not a folder: ${o.repo}`);
+  const root = fs.realpathSync(given);
+  if (o.view !== null) {
+    const f = path.resolve(cwd, o.view);
+    if (fs.existsSync(f) && fs.statSync(f).isDirectory()) throw new RunUsage(`--view needs a file, and ${o.view} is a folder`);
+  }
+  const at = new Date();
+  const commit = git(root, ['rev-parse', '--verify', 'HEAD'])?.toString('utf8').trim() || null;
+  const out = await recordRun({
+    root, command: o.command, cwd, values: o.values,
+    ...(o.env ? { env: o.env } : {}), ...(o.stdio ? { stdio: o.stdio } : {}), ...(o.maxCalls ? { maxCalls: o.maxCalls } : {}),
+  });
+  const done = (page: string | null, say: string[]): RunTour => ({ code: out.code, page, say, stdout: out.stdout, stderr: out.stderr });
+  try {
+    if (!out.started) return done(null, [`could not start ${o.command[0]}: ${out.code === 127 ? 'no such program' : out.error ?? 'it cannot be run'}`]);
+    const got = await readRun(out.dir);
+    if ('none' in got) return done(null, whyNone(got.none, got.rec, root));
+    const rec = got.rec;
+    const command = shownCommand(o.command, root);
+    const question = o.ask ?? `What does ${command.length > 80 ? `${command.slice(0, 80)}\u2026` : command} run?`;
+    let plan;
+    try { plan = planRun(rec, question); } catch (err) {
+      if (err instanceof PlanRefused) return done(null, whyNone('no-calls', rec, root));
+      throw err;
+    }
+    checkPlan(plan, rec);
+    const stops = buildStops(rec, plan);
+    const counts = countRun(rec, plan);
+    const paths = [...new Set(stops.map((s) => s.file))];
+    let dirty = false;
+    const files = paths.map((p) => {
+      const text = rec.files.find((f) => f?.path === p)?.text ?? '';
+      let now: string | null = null;
+      try { now = decodeSource(fs.readFileSync(path.join(root, p))); } catch { /* it is gone, so it changed */ }
+      if (commit) {
+        const then = git(root, ['cat-file', 'blob', `${commit}:./${p}`]);
+        if (!then || !sameText(decodeSource(then), text)) dirty = true;
+      }
+      return { path: p, text, changed: now === null || !sameText(now, text) };
+    });
+    const byCall = new Map(rec.calls.map((c) => [c.id, c]));
+    const html = renderRunView({
+      question, repo: path.basename(root), command, exitCode: out.code, commit, dirty, recordedAt: at, python: rec.python,
+      stops, rule: plan.rule, counts, files, code: stops.map((s) => rec.funcs[byCall.get(s.call)!.func]!.codeLines),
+      notes: notesOf(rec, o.values, counts.importing),
+    });
+    const page = pageFile(o, root, at);
+    try {
+      fs.mkdirSync(path.dirname(page), { recursive: true });
+      fs.writeFileSync(page, html);
+    } catch (err) {
+      return done(null, [`No tour: the page could not be written to ${page} (${(err as Error).message}).`]);
+    }
+    const left = counts.left === 0 ? '' : `; ${counts.left.toLocaleString('en-US')} of ${counts.calls.toLocaleString('en-US')} calls left out`;
+    return done(page, [`${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}, each a call that ran${left}.`, page]);
+  } finally {
+    fs.rmSync(out.dir, { recursive: true, force: true });
+  }
+}
+
+/** The command itself. Resolves to the exit code: the program's own, or 2 when the command line is wrong. */
+export async function runCommand(rest: string[]): Promise<number> {
+  // the `repo-tour` script names a file to put the page's path in; the program must not see it
+  const tell = process.env['REPO_TOUR_PAGE_OUT'];
+  delete process.env['REPO_TOUR_PAGE_OUT'];
+  delete process.env['TSX_TSCONFIG_PATH'];
+  const say = (l: string): void => { process.stderr.write(`repo-tour: ${inert(l)}\n`); };
+  let args: RunArgs;
+  let tour: RunTour;
+  try {
+    args = parseRun(rest);
+    tour = await runTour(args);
+  } catch (err) {
+    if (!(err instanceof RunUsage)) throw err;
+    say(err.message);
+    return 2;
+  }
+  for (const l of tour.say) if (!(tell && l === tour.page)) say(l);   // the script prints the page's path itself
+  if (tell && tour.page) fs.writeFileSync(tell, tour.page);
+  return tour.code;
+}

@@ -1,0 +1,401 @@
+/**
+ * T-115: the page of a recorded run. One self-contained file: the question, then a stop for each recorded call, its
+ * lines that ran lit and the rest dim, moved by the tour's own motion (`tourmotion.ts`) and played by its own Play
+ * (`tourplay.ts`).
+ *
+ * Every text here comes from a stranger's program. It is written by the script as text (`textContent`), embedded as
+ * data (`embedJson`), or escaped; control and direction characters are made visible first (`inert`).
+ */
+import { embedJson } from './embed.js';
+import { inert } from './inert.js';
+import { escapeHtml, HIGHLIGHTER } from './repoview.js';
+import type { RunCounts, RunStop } from './runplan.js';
+import { outsideName } from './runplan.js';
+import { alternateCss, baseCss, skinPicker, skinScript } from './skins.js';
+import { TOUR_MOTION_CSS, TOUR_MOTION_SCRIPT } from './tourmotion.js';
+import { playTimeline, TOUR_PLAY_CSS, TOUR_PLAY_HTML, TOUR_PLAY_SCRIPT } from './tourplay.js';
+
+export interface RunPage {
+  question: string;
+  repo: string;
+  /** as the page shows it: see `shownCommand` */
+  command: string;
+  exitCode: number;
+  commit: string | null;
+  /** the toured files hold changes that are not in the commit */
+  dirty: boolean;
+  /** when the command started */
+  recordedAt: Date;
+  python: string;
+  stops: RunStop[];
+  rule: string;
+  counts: RunCounts;
+  /** the source of each file a stop is in, as it was when it ran, and the lines of it that hold code */
+  files: { path: string; text: string; changed: boolean }[];
+  /** the lines that hold code, for each stop: a long stretch without any is folded */
+  code: number[][];
+  /** sentences about what the recording lacks */
+  notes: string[];
+}
+
+const RUN_CSS = `
+.runhead { padding:18px 16px 14px; border-bottom:1px solid var(--line); background:var(--bg); }
+.runhead h1 { margin:0 0 10px; font-size:24px; line-height:1.25; font-weight:650; letter-spacing:-0.01em; overflow-wrap:anywhere; text-wrap:balance; }
+.runhead .cmd { display:inline-block; max-width:100%; box-sizing:border-box; padding:5px 10px; background:var(--chip); border-radius:6px;
+  font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; overflow-wrap:anywhere; }
+.runhead .cmd::before { content:'$ '; color:var(--muted); }
+.runhead .facts { margin:8px 0 0; font-size:13px; color:var(--muted); line-height:1.5; }
+.runhead .facts b { color:var(--ink); font-weight:600; }
+.path { max-height:calc(100vh - 170px); overflow:auto; padding:6px 0; }
+.path button { display:flex; gap:8px; align-items:baseline; width:100%; box-sizing:border-box; padding:6px 12px 6px 0; border:0; background:none;
+  color:var(--ink); text-align:left; cursor:pointer; font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+.path button:hover { background:var(--chip); }
+.path button[aria-current] { background:var(--accent-soft, var(--chip)); box-shadow:inset 3px 0 0 var(--accent); font-weight:600; }
+.path .t { flex:1; min-width:0; overflow-wrap:anywhere; }
+.path .x { color:var(--muted); font-size:11px; font-weight:400; }
+#code tr td.ln { opacity:.34; }
+#code tr.fn td.ln { opacity:.55; }
+#code tr.hit td.ln { opacity:1; }
+#code tr.hit td.gut { box-shadow:inset 3px 0 0 var(--accent); color:var(--ink); }
+#code tr.folded { display:none; }
+#code tr.fold td { padding:2px 0; }
+#code tr.fold button { border:0; background:none; color:var(--muted); font:11px/18px -apple-system,system-ui,sans-serif; cursor:pointer; padding:0 8px; text-decoration:underline dotted; }
+.tag { display:inline-block; margin-left:12px; padding:0 7px; border:1px solid var(--accent); border-radius:9px; background:var(--bg); color:var(--accent);
+  font:600 11px/16px -apple-system,system-ui,sans-serif; white-space:nowrap; vertical-align:1px; }
+button.tag { cursor:pointer; }
+button.tag:hover { background:var(--accent-soft, var(--chip)); }
+#guide .gpath { margin:0 0 10px; font-size:12px; line-height:1.6; color:var(--muted); overflow-wrap:anywhere; }
+#guide .gpath b { color:var(--ink); font-weight:600; }
+#guide .changed { margin:0 0 10px; padding:8px 10px; border-left:3px solid var(--accent); background:var(--chip); font-size:13px; line-height:1.45; }
+#guide .changed[hidden] { display:none; }
+.rows { margin:14px 0 0; font-size:13px; line-height:1.5; }
+.rows > div { display:grid; grid-template-columns:84px minmax(0,1fr); gap:10px; padding:7px 0; border-top:1px solid var(--line); }
+.rows dt { color:var(--muted); }
+.rows dd { margin:0; overflow-wrap:anywhere; }
+.rows code { font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+.rows .v { display:block; }
+.rows .v i { font-style:normal; color:var(--muted); }
+.about { margin:0 16px 28px; padding:14px 16px; border:1px solid var(--line); border-radius:6px; background:var(--bg); font-size:13px; line-height:1.6; color:var(--muted); }
+.about h2 { margin:0 0 6px; font-size:14px; color:var(--ink); }
+.about p { margin:0 0 6px; max-width:88ch; }
+@media (max-width:900px) {
+  #stage { --stage-h:min(54vh, 460px); }
+  #side { position:static; }
+}
+@media (max-width:600px) {
+  .runhead { padding:14px 12px 12px; }
+  .runhead h1 { font-size:20px; }
+  .about { margin:0 12px 24px; }
+  .topbar .owner, .topbar .sep { display:none; }
+}
+`;
+
+/** The page's own script: it shows a stop, and offers the same `window.__tour` the other tours do. */
+const RUN_SCRIPT = `
+(function () {
+  var data = window.__RUN__, stops = data.stops, files = {};
+  data.files.forEach(function (f) { files[f.path] = f; });
+  var code = document.getElementById('code'), crumb = document.getElementById('crumb'), meta = document.getElementById('filemeta');
+  var motion = window.__tourMotion, i = -1, open = null;
+  function $(id) { return document.getElementById(id); }
+  function make(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function show_file(p) {
+    if (open === p) return;
+    open = p;
+    var lines = highlightLines(files[p].text, 'python'), rows = '';
+    for (var n = 0; n < lines.length; n++) {
+      rows += '<tr id="L' + (n + 1) + '"><td class="gut">' + (n + 1) + '</td><td class="ln">' + (lines[n] || ' ') + '</td></tr>';
+    }
+    code.innerHTML = '<table class="src"><tbody>' + rows + '</tbody></table>';
+  }
+  function clear() {
+    code.querySelectorAll('.tag, tr.fold').forEach(function (e) { e.remove(); });
+    code.querySelectorAll('tr.hit, tr.fn, tr.folded').forEach(function (e) { e.classList.remove('hit', 'fn', 'folded'); });
+  }
+  function fold(from, to) {
+    var tr = make('tr', 'fold fn'), td = make('td', 'ln'), b = make('button', '', (to - from + 1) + ' lines of notes, no code');
+    b.type = 'button';
+    b.setAttribute('aria-label', 'Show ' + (to - from + 1) + ' lines of notes that hold no code');
+    b.addEventListener('click', function () {
+      for (var n = from; n <= to; n++) $('L' + n).classList.remove('folded');
+      tr.remove();
+    });
+    td.appendChild(b); tr.appendChild(make('td', 'gut')); tr.appendChild(td);
+    $('L' + from).parentNode.insertBefore(tr, $('L' + from));
+    for (var n = from; n <= to; n++) $('L' + n).classList.add('folded');
+  }
+  function light(s, k) {
+    clear();
+    var holds = {}, run = 0;
+    data.code[k].concat(s.lit).forEach(function (n) { holds[n] = true; });
+    for (var n = s.from; n <= s.to; n++) { var tr = $('L' + n); if (tr) tr.classList.add('fn'); }
+    s.lit.forEach(function (n) { var tr = $('L' + n); if (tr) tr.classList.add('hit'); });
+    // a long docstring would push the code that ran out of the pane: it folds to one line
+    var top = s.def + 1;
+    while (top <= s.to && !/^\\s*[rRuUbB]*("""|\\'\\'\\')/.test(($('L' + top) || code).textContent.replace(/^\\d+/, ''))) { if (holds[top]) break; top++; }
+    for (n = top; n <= s.to + 1; n++) {
+      if (n <= s.to && !holds[n] && $('L' + n)) run++;
+      else { if (run >= 8) fold(n - run, n - 1); run = 0; }
+    }
+    var tags = {};
+    s.jumps.forEach(function (j) {
+      var td = $('L' + j.line) && $('L' + j.line).lastChild, key = j.line + ':' + j.stop;
+      if (!td || tags[key]) return;
+      tags[key] = true;
+      var b = make('button', 'tag', '\\u2192 ' + stops[j.stop].title);
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Go to stop ' + (j.stop + 1) + ', ' + stops[j.stop].title);
+      b.addEventListener('click', function () { show(j.stop); });
+      td.appendChild(b);
+    });
+    s.touches.forEach(function (t) {
+      var td = $('L' + t.line) && $('L' + t.line).lastChild, key = t.line + t.kind;
+      if (!td || tags[key]) return;
+      tags[key] = true;
+      td.appendChild(make('span', 'tag', { network: 'network', process: 'another program', database: 'database' }[t.kind] + (t.what ? ' \\u00b7 ' + t.what : '')));
+    });
+    // the function's first line at the top, unless what ran would then be out of the pane
+    var head = $('L' + s.from), first = code.querySelector('tr.hit');
+    if (!head) return;
+    var y = head.offsetTop - 8;
+    if (first && first.offsetTop - y > code.clientHeight * 0.7) y = first.offsetTop - Math.min(140, code.clientHeight / 3);
+    code.scrollTop = Math.max(0, y);
+    code.scrollLeft = 0;
+  }
+
+  function row(dl, name, fill) {
+    var d = make('div'), dd = make('dd');
+    d.appendChild(make('dt', '', name)); fill(dd); d.appendChild(dd); dl.appendChild(d);
+  }
+  function facts(s) {
+    var dl = $('rows');
+    dl.textContent = '';
+    row(dl, 'Called from', function (dd) {
+      dd.appendChild(document.createTextNode(s.from_));
+      if (s.fromCode) { dd.appendChild(document.createElement('br')); dd.appendChild(make('code', '', s.fromCode)); }
+    });
+    var quiet = 0, shown = 0;
+    if (s.values.length) row(dl, 'Values', function (dd) {
+      s.values.forEach(function (v) {
+        if (v[1] === 'None' && s.values.length > 4) { quiet++; return; }
+        var c = make('code', 'v'); c.appendChild(make('i', '', v[0] + ' = ')); c.appendChild(document.createTextNode(v[1])); dd.appendChild(c); shown++;
+      });
+      if (quiet) dd.appendChild(make('span', 'v', (shown ? quiet + ' more ' : 'All ' + quiet + ' ') + (quiet === 1 ? 'was' : 'were') + ' None'));
+    });
+    row(dl, s.endName, function (dd) { dd.appendChild(make(s.endCode ? 'code' : 'span', '', s.end)); });
+    if (s.outs.length) row(dl, 'Calls out to', function (dd) {
+      s.outs.forEach(function (o) { dd.appendChild(make('code', 'v', o)); });
+    });
+  }
+
+  function show(n, opts) {
+    if (n < 0 || n >= stops.length) return Promise.resolve({ index: i, seeked: false, superseded: false });
+    var before = motion ? motion.capture() : null, s = stops[n];
+    i = n;
+    show_file(s.file);
+    light(s, n);
+    crumb.textContent = '';
+    s.file.split('/').forEach(function (part, k, all) {
+      if (k) crumb.appendChild(document.createTextNode(' / '));
+      crumb.appendChild(make(k === all.length - 1 ? 'b' : 'span', k === all.length - 1 ? '' : 'd', part));
+    });
+    meta.textContent = s.lit.length + ' of ' + s.codeLines + (s.codeLines === 1 ? ' line of code ran' : ' lines of code ran');
+    $('gstep').textContent = 'Stop ' + (n + 1) + ' of ' + stops.length + ' \\u00b7 ' + s.depthText;
+    $('gtitle').textContent = s.title;
+    $('gwhere').textContent = s.file + ', lines ' + s.from + ' to ' + s.to;
+    var path = $('gpath');
+    path.textContent = '';
+    s.path.forEach(function (p) { path.appendChild(document.createTextNode(p + ' \\u203a ')); });
+    path.appendChild(make('b', '', s.title));
+    path.hidden = !s.path.length;
+    $('gchanged').hidden = !files[s.file].changed;
+    $('gtext').textContent = s.text;
+    facts(s);
+    $('gbar').style.width = ((n + 1) / stops.length * 100) + '%';
+    $('gback').disabled = n === 0;
+    $('gnext').disabled = n === stops.length - 1;
+    var list = $('path').children;
+    for (var k = 0; k < list.length; k++) {
+      if (k === n) list[k].setAttribute('aria-current', 'step'); else list[k].removeAttribute('aria-current');
+    }
+    var box = $('path'), on = list[n];
+    if (on.offsetTop < box.scrollTop) box.scrollTop = on.offsetTop;
+    else if (on.offsetTop + on.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = on.offsetTop + on.offsetHeight - box.clientHeight;
+    document.dispatchEvent(new CustomEvent('tour:stop', { detail: { index: n } }));
+    var how = opts && opts.motion === 'held' ? 'held' : !(opts && opts.motion === false);
+    return motion ? motion.run(before, n, how) : Promise.resolve({ index: n, seeked: false, superseded: false });
+  }
+
+  stops.forEach(function (s, n) {
+    var b = make('button'), t = make('span', 't', s.title);
+    b.type = 'button';
+    b.style.paddingLeft = (12 + Math.min(s.indent, 9) * 12) + 'px';
+    b.appendChild(t);
+    if (s.times > 1) b.appendChild(make('span', 'x', 'ran ' + s.times.toLocaleString('en-US') + ' times'));
+    b.addEventListener('click', function () { show(n); });
+    $('path').appendChild(b);
+  });
+  $('gnext').addEventListener('click', function () { show(i + 1); });
+  $('gback').addEventListener('click', function () { show(i - 1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || /^(SELECT|INPUT|TEXTAREA)$/.test(e.target.tagName || '')) return;
+    if (e.key === 'ArrowRight') { e.preventDefault(); show(i + 1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); show(i - 1); }
+  });
+
+  window.__repo = { current: function () { return open; } };
+  window.__tour = {
+    step: function () { return stops[i]; },
+    index: function () { return i; },
+    count: function () { return stops.length; },
+    go: function (n, opts) {
+      if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n >= stops.length) {
+        return Promise.reject(new RangeError('no stop ' + n + ': this tour has ' + stops.length));
+      }
+      return show(n, opts);
+    },
+    seek: function () { if (motion) motion.seek(); },
+    moving: function () { return !!(motion && motion.moving()); }
+  };
+  show(0, { motion: false });
+})();
+`;
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const two = (n: number): string => String(n).padStart(2, '0');
+const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+function dateOf(d: Date): string {
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}, ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** Every string of a value made inert, for the page's data. */
+function inertAll<T>(v: T): T {
+  if (typeof v === 'string') return inert(v) as T;
+  if (Array.isArray(v)) return v.map(inertAll) as T;
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, inertAll(x)])) as T;
+  return v;
+}
+
+function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
+  const byCall = new Map(all.map((x, n) => [x.call, n]));
+  const v = s.outcome.value;
+  const least = Math.min(...all.map((x) => x.depth));
+  return {
+    title: s.title, file: s.file, from: s.from, def: s.def, to: s.to, lit: s.lit, codeLines: s.codeLines, times: s.times, indent: s.depth - least,
+    depthText: `${count(s.depth, 'call')} deep`, path: s.path, text: s.text, values: s.values, touches: s.touches,
+    from_: s.caller
+      ? s.via ? `${outsideName(s.via)}, below ${s.caller.name} (${s.caller.file}, line ${s.caller.line})` : `${s.caller.name}, ${s.caller.file} line ${s.caller.line}`
+      : s.via ? `${outsideName(s.via)}, line ${s.via.line}, outside this repository` : 'the command itself',
+    fromCode: s.caller?.code ?? null,
+    endName: s.outcome.how === 'returned' ? 'Returned' : s.outcome.how === 'raised' ? 'Raised' : 'Ended',
+    end: s.outcome.how === 'returned' ? v ?? 'values are turned off' : s.outcome.how === 'raised' ? v ?? 'an exception'
+      : s.outcome.how === 'closed' ? 'closed part-way' : 'still open when the recording ended',
+    endCode: v !== null,
+    outs: [...new Set(s.outs.map((o) => `${o.module}.${o.name}, from line ${o.line}`))].slice(0, 6),
+    jumps: all.flatMap((x) => (x.parent !== null && x.parent === s.call && x.caller?.line ? [{ line: x.caller.line, stop: byCall.get(x.call)! }] : [])),
+  };
+}
+
+/** The page. `run.stops` come from `buildStops`, so each one is a recorded call. */
+export function renderRunView(run: RunPage): string {
+  const t = (s: string): string => escapeHtml(inert(s));
+  const c = run.counts;
+  const data = {
+    stops: run.stops.map((s) => inertAll(pageStop(s, run.stops))),
+    // the source keeps its line breaks, which are the page's rows; every other control character is made visible
+    files: run.files.map((f) => ({ path: inert(f.path), changed: f.changed, text: f.text.split(/\r\n|\r|\n/).map((l) => l.split('\t').map(inert).join('\t')).join('\n') })),
+    code: run.code,
+  };
+  const where = run.commit ? `commit <b>${t(run.commit.slice(0, 10))}</b>${run.dirty ? ', with changes that are not committed' : ''}` : 'not in a git commit';
+  const left = c.left === 0 ? 'None is left out.' : `The other ${c.left === 1 ? 'one is' : `${c.left.toLocaleString('en-US')} are`} left out.`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${t(run.question)}</title>
+<style>${baseCss()}</style>
+<style>${alternateCss()}</style>
+<style>${TOUR_MOTION_CSS}</style>
+<style>${TOUR_PLAY_CSS}</style>
+<style>${RUN_CSS}</style>
+<script>${skinScript()}</script>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="repoline">
+    <span class="name">${t(run.repo)}</span>
+    <span class="chip">a recorded run</span>
+    <span class="grow"></span>
+    ${skinPicker()}
+  </div>
+</div>
+
+<header class="runhead">
+  <h1>${t(run.question)}</h1>
+  <code class="cmd">${t(run.command)}</code>
+  <p class="facts">Recorded on <b>${t(dateOf(run.recordedAt))}</b>, ${where}, Python ${t(run.python)}, exit code ${run.exitCode}.
+    ${count(c.calls, 'call')} to ${count(c.functions, 'function')} ran. ${count(c.stops, 'is a stop', 'are stops')} here. ${left}</p>
+</header>
+
+<div class="layout">
+  <div class="panel files">
+    <h3>What ran, in order</h3>
+    <div class="path" id="path"></div>
+  </div>
+  <div id="stage">
+  <div class="panel" id="codepanel">
+    <div class="filehead">
+      <span class="crumb" id="crumb"></span>
+      <span class="filemeta" id="filemeta"></span>
+    </div>
+    <div class="code" id="code" tabindex="0" role="region" aria-label="The code of this stop"></div>
+  </div>
+  ${TOUR_PLAY_HTML}
+  </div>
+  <div class="panel" id="side">
+  <div id="guide" class="on">
+    <div class="gbody">
+      <div class="gstep" id="gstep"></div>
+      <h2 id="gtitle"></h2>
+      <div class="gwhere" id="gwhere"></div>
+      <p class="gpath" id="gpath"></p>
+      <p class="changed" id="gchanged" hidden>This file has changed since the run. These are its lines as they were when they ran.</p>
+      <div class="gtext" id="gtext"></div>
+      <div class="progress"><i id="gbar"></i></div>
+      <div class="gnav">
+        <button class="btn" id="gback" type="button">Back</button>
+        <button class="btn primary" id="gnext" type="button">Next</button>
+      </div>
+      <dl class="rows" id="rows"></dl>
+    </div>
+  </div>
+  </div>
+</div>
+
+<section class="about">
+  <h2>How this tour was made</h2>
+  <p>Every stop is a call that repo-tour recorded while the command ran. Bright lines ran in that call; dim lines did not.</p>
+  <p>${t(run.rule)}</p>
+  ${run.notes.map((n) => `<p>${t(n)}</p>`).join('\n  ')}
+</section>
+
+<script>${HIGHLIGHTER}</script>
+<script>window.__RUN__ = ${embedJson(data)};</script>
+<script>window.__PLAY__ = ${embedJson(playTimeline(run.stops.map((s) => ({ title: inert(s.title), text: inert(s.text) }))))};</script>
+<script>window.__VOICE__ = [];</script>
+<script>${TOUR_MOTION_SCRIPT}</script>
+<script>${RUN_SCRIPT}</script>
+<script>${TOUR_PLAY_SCRIPT}</script>
+</body>
+</html>
+`;
+}

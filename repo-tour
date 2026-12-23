@@ -9,6 +9,8 @@
 #   ./repo-tour tour   [path] [--flags]   one-off: digest a repo and open a static tour page
 #   ./repo-tour pr     <number> | --base <ref> --head <ref>
 #                                       tour a PULL REQUEST: what changed and what it MEANS
+#   ./repo-tour run    [path] --ask "a question" -- <command>
+#                                       run a Python command, then tour only the code that ran
 #   ./repo-tour digest [path] [--flags]   digest a repo and open the plain browsable view
 #   ./repo-tour open   [path|id]          re-open a saved tour WITHOUT re-digesting
 #   ./repo-tour tours                     the library: every tour you have made, pick one
@@ -256,7 +258,7 @@ cmd_build() { _need_node; _need_deps; ( cd "$ROOT" && npx tsc -p tsconfig.json )
 cmd_test()  { _need_node; _need_deps; ( cd "$ROOT" && npx vitest run ); }
 
 usage() {
-  sed -n '3,32p' "$ROOT/repo-tour" | sed 's/^# \{0,1\}//'
+  sed -n '3,34p' "$ROOT/repo-tour" | sed 's/^# \{0,1\}//'
 }
 
 cmd_pr() { # cmd_pr [<number>] [--base R --head R] [flags...]
@@ -298,12 +300,28 @@ cmd_pr() { # cmd_pr [<number>] [--base R --head R] [flags...]
   return 0
 }
 
+cmd_record() { # cmd_record [path] [--ask Q] [flags...] -- <command...>
+  # Everything said here goes to stderr: stdout is the program's. No `cd` and no npx, so the program runs where the
+  # person is and sees none of npm's variables.
+  _need_node >&2
+  _need_deps >&2
+  local tell; tell="$(mktemp "${TMPDIR:-/tmp}/repo-tour-run-page.XXXXXX")" || return 1
+  REPO_TOUR_PAGE_OUT="$tell" TSX_TSCONFIG_PATH="$ROOT/tsconfig.json" \
+    node --import "$ROOT/node_modules/tsx/dist/loader.mjs" "$ROOT/src/cli.ts" run "$@"
+  local rc=$?
+  local page; page="$(cat "$tell")"
+  rm -f "$tell"
+  [ -n "$page" ] && _open_view "$page" >&2
+  return $rc
+}
+
 # ── dispatch ────────────────────────────────────────────────────────────────
 cmd="${1:-serve}"
 case "$cmd" in
   serve|app)       shift || true; cmd_serve "$@" ;;
   tour)            shift || true; cmd_run tour "$@" ;;
   pr)              shift || true; cmd_pr "$@" ;;
+  run)             shift || true; cmd_record "$@" ;;
   digest)          shift || true; cmd_run digest "$@" ;;
   open)            shift || true; cmd_open "$@" ;;
   tours|library)   cmd_tours ;;
