@@ -4,7 +4,7 @@
  * A plan is a list of call numbers. Everything a stop shows is looked up in the recording by that number, so a stop
  * that did not run cannot be written: `checkPlan` refuses a number the recording does not hold.
  */
-import { isFunction, sourceLines, type Outside, type Recording, type RunCall, type RunFunc, type Touch } from './runrecord.js';
+import { isFunction, isShort, sourceLines, type Outside, type Recording, type RunCall, type RunFunc, type Touch } from './runrecord.js';
 
 export const MAX_STOPS = 14;
 
@@ -40,8 +40,10 @@ export interface RunStop {
   outcome: { how: 'returned' | 'raised' | 'open' | 'closed' | 'unknown'; line: number | null; value: string | null };
   /** calls of this function in the whole recording */
   times: number;
-  /** the count is at least this: the run was cut off after the recorder's limit */
+  /** the count is at least this: some of the run was not seen */
   atLeast: boolean;
+  /** more of its lines may have run than the lit ones */
+  part: boolean;
   touches: Touch[];
   /** functions of other packages it called itself */
   outs: Outside[];
@@ -196,13 +198,17 @@ function chart(rec: Recording, question: string): RunPlan & { offers: number[] }
   for (const c of near) {
     if (picked.size < MAX_STOPS && !picked.has(c.func)) picked.set(c.func, c);
   }
+  // Room left: what ran apart from the path, such as in another thread or called straight from the script.
+  const onPath = picked.size;
+  for (const c of scope) if (picked.size < MAX_STOPS && !picked.has(c.func)) picked.set(c.func, c);
 
   const from = calledName(fn(rec, spine[0]!));
   const goal = reach
     && { network: 'the first network connection', database: 'the first database it opened', process: 'the first program it started' }[reach.k];
+  const rest = picked.size > onPath ? 'longest first, then others in the order they ran,' : 'longest first,';
   const rule = goal && spine.length > 1
-    ? `The stops follow the calls from ${from} to ${goal}, then add the calls nearest that path, longest first, one for each function and ${MAX_STOPS} at most.`
-    : `The stops start at ${from}, then add the calls nearest it, longest first, one for each function and ${MAX_STOPS} at most.`;
+    ? `The stops follow the calls from ${from} to ${goal}, then add the calls nearest that path, ${rest} one for each function and ${MAX_STOPS} at most.`
+    : `The stops start at ${from}, then add the calls nearest it, ${rest} one for each function and ${MAX_STOPS} at most.`;
   const offered = new Map(picked);
   for (const c of [...near, ...scope, ...(running.length ? running : all)]) if (!offered.has(c.func)) offered.set(c.func, c);
   return { calls: [...picked.values()].map((c) => c.id).sort((a, b) => a - b), rule, offers: [...offered.values()].map((c) => c.id) };
@@ -265,19 +271,19 @@ export function describeCalls(rec: Recording, ids: number[], words?: Map<number,
     const file = rec.files[f.file]!;
     const up = c.parent === null ? undefined : byId.get(c.parent);
     const upFunc = up ? fn(rec, up) : null;
-    const nameOf = (g: RunFunc): string => (g.kind === 'm' || g.kind === 'M' ? rec.files[g.file]!.path.split('/').pop()! : g.kind === 'l' ? (g.name === '<genexpr>' ? 'a generator expression' : 'a lambda') : calledName(g));
+    const nameOf = (g: RunFunc): string => (g.kind === 'm' || g.kind === 'M' ? rec.files[g.file]!.path.split('/').pop()! : g.kind === 'x' ? 'generated code' : g.kind === 'l' ? (g.name === '<genexpr>' ? 'a generator expression' : 'a lambda') : calledName(g));
     const above: string[] = [];
     for (let p = up; p; p = p.parent === null ? undefined : byId.get(p.parent)) above.unshift(nameOf(fn(rec, p)));
     const caller = up && upFunc
-      ? { name: nameOf(upFunc), file: rec.files[upFunc.file]!.path, line: c.line, code: c.line === null ? null : (linesOf(upFunc.file)[c.line - 1] ?? '').trim() || null }
+      ? { name: nameOf(upFunc), file: rec.files[upFunc.file]!.path, line: c.line, code: c.line === null || upFunc.kind === 'x' ? null : (linesOf(upFunc.file)[c.line - 1] ?? '').trim() || null }
       : null;
-    const closed = c.how === 'raised' && c.raised?.type === 'GeneratorExit';
+    const closed = f.kind !== 'd' && c.how === 'raised' && c.raised?.type === 'GeneratorExit';
     const outcome: RunStop['outcome'] = {
       how: closed ? 'closed' : c.how, line: c.endLine,
       value: c.how === 'returned' ? c.value : c.raised && !closed ? c.raised.type + (c.raised.message ? `: ${c.raised.message}` : '') : null,
     };
     const n = Math.max(f.total ?? 0, counts.get(c.func)!);
-    const atLeast = rec.capped && f.total === undefined;
+    const atLeast = isShort(rec);
     const code = new Set([...f.codeLines, ...c.lines]);
     const title = calledName(f);
     const said: string[] = [];
@@ -290,22 +296,28 @@ export function describeCalls(rec: Recording, ids: number[], words?: Map<number,
     else said.push(c.via ? `${opening(outsideName(c.via))} ${did} it${c.via.module === '__main__' ? ` from line ${c.via.line}` : ''}.` : `The command ${did} it.`);
     const touch = c.touches[0];
     if (touch) said.push(touchSentence(touch, true));
-    const ran = c.lines.length === code.size ? (code.size === 1 ? 'Its one line of code ran' : code.size === 2 ? 'Both of its lines of code ran' : `All ${code.size} of its lines of code ran`) : `${c.lines.length} of its ${code.size} lines of code ran`;
+    const some = `${c.lines.length} of its ${code.size} lines of code`;
+    const ran = c.part && c.lines.length < code.size ? (c.lines.length ? `At least ${some} ran` : 'Which of its lines ran was not recorded')
+      : c.lines.length === code.size ? (code.size === 1 ? 'Its one line of code ran' : code.size === 2 ? 'Both of its lines of code ran' : `All ${code.size} of its lines of code ran`) : `${some} ran`;
     said.push(outcome.how === 'returned' ? `${ran}, and it returned${outcome.value === null ? '' : outcome.value === 'None' ? ' nothing' : ` ${outcome.value}`}.`
       : outcome.how === 'raised' ? `${ran}, and it ended in ${c.raised ? c.raised.type : 'an exception'}.`
         : outcome.how === 'closed' ? `${ran}, and it was closed part-way.` : outcome.how === 'unknown' ? `${ran}. It ended at Python's recursion limit, where the recorder could not see how.`
             // Python 3.12 closes a generator that waits at a plain yield without a word to a tracer
-            : lazy ? `${ran}, and no ending was recorded for it.` : `${ran}, and it had not finished when the recording ended.`);
+            : lazy || (c.part && rec.complete) ? `${ran}, and no ending was recorded for it.` : `${ran}, and it had not finished when the recording ended.`);
     if (n > 1) said.push(`It ran ${atLeast ? 'at least ' : ''}${times(n)}${atLeast ? '' : ' in all'}; this is ${order.get(id) === 1 ? 'the first' : `number ${order.get(id)!.toLocaleString('en-US')}`}.`);
     return {
       call: id, title, id: `${file.path}::${f.qual}`, file: file.path,
       from: f.firstLine, def: f.defLine, to: f.endLine, parent: c.parent, lit: c.lines, codeLines: code.size, depth: c.depth, caller, via: c.via, lazy, path: above,
-      values: c.values ?? [], outcome, times: n, atLeast, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, text: said.join(' '),
+      values: c.values ?? [], outcome, times: n, atLeast, part: c.part, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, text: said.join(' '),
     };
   });
 }
 
-export interface RunCounts { calls: number; functions: number; stops: number; left: number; importing: number }
+export interface RunCounts {
+  /** some of the run was not seen, so there were at least this many */
+  atLeast: boolean;
+  calls: number; functions: number; stops: number; left: number; importing: number;
+}
 
 /** What ran, and how much of it the tour leaves out. */
 export function countRun(rec: Recording, plan: RunPlan): RunCounts {
@@ -313,7 +325,8 @@ export function countRun(rec: Recording, plan: RunPlan): RunCounts {
   let calls = all.length;
   if (rec.over) calls = rec.funcs.reduce((n, f) => n + (f && isFunction(f.kind) ? f.total ?? 0 : 0), 0);
   return {
-    calls, functions: new Set(all.map((c) => c.func)).size, stops: plan.calls.length,
+    atLeast: isShort(rec), calls,
+    functions: rec.over ? rec.funcs.filter((f) => f && isFunction(f.kind) && f.total).length : new Set(all.map((c) => c.func)).size, stops: plan.calls.length,
     left: calls - plan.calls.length, importing: all.filter((c) => c.importing).length,
   };
 }

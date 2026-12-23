@@ -12,7 +12,16 @@ def again():
     print("again", flush=True)
 
 
+def count(n):
+    return n + 1
+
+
 def main(how):
+    if how == "many":
+        total = 0
+        for _ in range(9000):
+            total = count(total)
+        os._exit(4)
     if how == "again":
         return again()
     work()

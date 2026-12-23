@@ -220,7 +220,7 @@ const RUN_SCRIPT = `
       if (k) crumb.appendChild(document.createTextNode(' / '));
       crumb.appendChild(make(k === all.length - 1 ? 'b' : 'span', k === all.length - 1 ? '' : 'd', part));
     });
-    meta.textContent = s.lit.length + ' of ' + s.codeLines + (s.codeLines === 1 ? ' line of code ran' : ' lines of code ran');
+    meta.textContent = (s.part ? 'at least ' : '') + s.lit.length + ' of ' + s.codeLines + (s.codeLines === 1 ? ' line of code ran' : ' lines of code ran');
     $('gstep').textContent = 'Stop ' + (n + 1) + ' of ' + stops.length + ' \\u00b7 ' + s.depthText;
     $('gtitle').textContent = s.title;
     $('gwhere').textContent = s.file + ', lines ' + s.from + ' to ' + s.to;
@@ -303,7 +303,7 @@ function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
   const v = s.outcome.value;
   const least = Math.min(...all.map((x) => x.depth));
   return {
-    title: s.title, file: s.file, from: s.from, def: s.def, to: s.to, lit: s.lit, codeLines: s.codeLines, times: s.times, atLeast: s.atLeast, fromName: s.lazy ? 'Started from' : 'Called from', indent: s.depth - least,
+    title: s.title, file: s.file, from: s.from, def: s.def, to: s.to, lit: s.lit, codeLines: s.codeLines, times: s.times, atLeast: s.atLeast, part: s.part && s.lit.length < s.codeLines, fromName: s.lazy ? 'Started from' : 'Called from', indent: s.depth - least,
     depthText: `${count(s.depth, 'call')} deep`, path: s.path, text: s.text, values: s.values, touches: s.touches,
     from_: s.caller
       ? s.via ? `${outsideName(s.via)}, below ${s.caller.name} (${s.caller.file}, line ${s.caller.line})` : `${s.caller.name}, ${s.caller.file} line ${s.caller.line}`
@@ -311,7 +311,7 @@ function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
     fromCode: s.caller?.code ?? null,
     endName: s.outcome.how === 'returned' ? 'Returned' : s.outcome.how === 'raised' ? 'Raised' : 'Ended',
     end: s.outcome.how === 'returned' ? v ?? 'values are turned off' : s.outcome.how === 'raised' ? v ?? 'an exception'
-      : s.outcome.how === 'closed' ? 'closed part-way' : s.outcome.how === 'unknown' ? 'at Python\'s recursion limit' : s.lazy ? 'with no ending recorded' : 'still open when the recording ended',
+      : s.outcome.how === 'closed' ? 'closed part-way' : s.outcome.how === 'unknown' ? 'at Python\'s recursion limit' : s.lazy || s.part ? 'with no ending recorded' : 'still open when the recording ended',
     endCode: v !== null,
     outs: [...new Set(s.outs.map((o) => `${o.module}.${o.name}, from line ${o.line}`))].slice(0, 6),
     jumps: all.flatMap((x) => (x.parent !== null && x.parent === s.call && x.caller?.line ? [{ line: x.caller.line, stop: byCall.get(x.call)! }] : [])),
@@ -329,7 +329,7 @@ export function renderRunView(run: RunPage): string {
     code: run.code,
   };
   const where = run.commit ? `commit <b>${t(run.commit.slice(0, 10))}</b>${run.dirty ? ', with changes that are not committed' : ''}` : 'not in a git commit';
-  const left = c.left === 0 ? 'None is left out.' : `The other ${c.left === 1 ? 'one is' : `${c.left.toLocaleString('en-US')} are`} left out.`;
+  const left = c.left === 0 ? (c.atLeast ? '' : 'None is left out.') : `The other ${c.left === 1 ? 'one is' : `${c.left.toLocaleString('en-US')} are`} left out.`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -358,7 +358,7 @@ export function renderRunView(run: RunPage): string {
   <h1>${t(run.question)}</h1>
   <code class="cmd">${t(run.command)}</code>
   <p class="facts">Recorded on <b>${t(dateOf(run.recordedAt))}</b>, ${where}, Python ${t(run.python)}, exit code ${run.exitCode}.
-    ${count(c.calls, 'call')} to ${count(c.functions, 'function')} ran. ${count(c.stops, 'is a stop', 'are stops')} here. ${left}</p>
+    ${c.atLeast ? 'At least ' : ''}${count(c.calls, 'call')} to ${count(c.functions, 'function')} ran. ${count(c.stops, 'is a stop', 'are stops')} here. ${left}</p>
 </header>
 
 <div class="layout">
@@ -398,7 +398,7 @@ export function renderRunView(run: RunPage): string {
 
 <section class="about">
   <h2>How this tour was made</h2>
-  <p>Every stop is a call that repo-tour recorded while the command ran. Bright lines ran in that call; dim lines did not.</p>
+  <p>Every stop is a call that repo-tour recorded while the command ran. Bright lines ran in that call; dim lines did not.${run.stops.some((s) => s.part && s.lit.length < s.codeLines) ? ' Where a stop says "at least", the recording lost sight of the call before it ended, so a dim line may have run too.' : ''}</p>
   <p>${t(run.rule)}</p>
   ${run.notes.map((n) => `<p>${t(n)}</p>`).join('\n  ')}
 </section>

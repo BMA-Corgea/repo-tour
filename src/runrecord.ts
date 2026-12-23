@@ -18,8 +18,9 @@ export const SKIPPED = ['.git', '.hg', '.venv', 'venv', '.tox', '.nox', '.eggs',
 const MAX_CALLS = 200_000;
 const VERSION = 1;
 
-/** d: a function. g: a generator. a: async. l: a lambda or a loose generator expression. c: a class body. m: a module, M: the main one. */
-export type FuncKind = 'd' | 'g' | 'a' | 'l' | 'c' | 'm' | 'M';
+/** d: a function. g: a generator. a: async. l: a lambda or a loose generator expression. c: a class body. m: a module, M: the main one.
+ * x: a function made while the program ran under the name of a file that does not hold it, as templates are. */
+export type FuncKind = 'd' | 'g' | 'a' | 'l' | 'c' | 'm' | 'M' | 'x';
 
 /** `path` is the name a page shows; `disk` is where the file is. They differ for one that was changed and loaded again. */
 export interface RunFile { path: string; disk: string; text: string | null }
@@ -40,6 +41,8 @@ export interface RunCall {
   via: { module: string; name: string; line: number; file: string } | null;
   thread: number; values: [string, string][] | null;
   how: 'returned' | 'raised' | 'open' | 'unknown'; endLine: number | null;
+  /** the recording lost sight of it for a while, or was cut off before it ended: more of its lines may have run */
+  part: boolean;
   value: string | null; raised: { type: string; message: string | null } | null;
   /** the lines that ran in this call, its comprehensions' included */
   lines: number[]; resumes: number; outs: Outside[]; touches: Touch[];
@@ -61,6 +64,10 @@ export interface Recording {
   /** the limit on calls was reached; how often each function ran in all is in its `total`, unless the run was cut off */
   capped: boolean;
   modules: Map<string, string>;
+  /** the program started threads below Python's own `threading`, which are not followed */
+  loose: boolean;
+  /** the code has signal handlers or a `__del__`: Python runs one that comes while the recorder works without a trace */
+  unseen: boolean;
   /** other Python processes of the same command that ran the repository's code */
   others: number;
 }
@@ -71,6 +78,11 @@ export interface RunOptions {
   stdio?: 'inherit' | 'pipe';
 }
 export interface RunOutcome { code: number; started: boolean; error: string | null; dir: string; stdout: string; stderr: string }
+
+/** Whether calls may have run that the recording did not see, so that its counts are the least there were. */
+export function isShort(r: Recording): boolean {
+  return !r.complete || r.gap || r.dropped || r.stopped || r.deep > 0 || r.loose || r.unseen;
+}
 
 export function isFunction(k: FuncKind): boolean { return k === 'd' || k === 'g' || k === 'a'; }
 
@@ -125,6 +137,16 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const nums = (v: unknown): number[] => list(v).filter((x): x is number => typeof x === 'number' && x > 0);
 
+const linesIn = (own: unknown, inner: unknown): number[] => [...new Set([...nums(own), ...nums(inner)])].sort((a, b) => a - b);
+
+/** Whether a file has the function where its code says it is. Code can be compiled under any file's name. */
+function holdsDef(text: string | null, f: RunFunc): boolean {
+  if (text === null) return true;
+  const last = f.codeLines.length ? Math.max(f.firstLine, Math.min(...f.codeLines)) : f.firstLine;
+  const names = sourceLines(text).slice(f.firstLine - 1, last).map((l) => /\bdef\s+([^\s(\[]+)/.exec(l)?.[1]?.normalize('NFKC'));
+  return names.includes(f.name);
+}
+
 /** Python's own line breaks: \n, \r\n and \r. */
 export function sourceLines(text: string): string[] {
   const lines = text.split(/\r\n|\r|\n/);
@@ -140,7 +162,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
   const byId = new Map<number, RunCall>();
   const rec: Recording = {
     python: '', files, funcs, calls, complete: false, over: 0, threads: 1, forks: 0, stopped: false, deep: 0, gap: false, dropped: false, capped: false,
-    modules: new Map(), others: 0,
+    loose: false, unseen: false, modules: new Map(), others: 0,
   };
   const early = new Map<number, Touch[]>();
   const rl = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
@@ -174,7 +196,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
         id, func: func.id, parent: num(r[3]), line: num(r[4]), via, thread: num(r[6]) ?? 0,
         values: Array.isArray(r[7]) ? r[7].map((p) => [str(list(p)[0]) ?? '?', str(list(p)[1]) ?? '?']) : null,
         how: 'open', endLine: null, value: null, raised: null, lines: [], resumes: 0, outs: [], touches: early.get(id) ?? [],
-        depth: 0, importing: false,
+        depth: 0, importing: false, part: true,
       };
       calls.push(call);
       byId.set(id, call);
@@ -183,6 +205,9 @@ export async function readRecording(file: string): Promise<Recording | null> {
       const call = byId.get(id);
       if (call) call.touches.push(t);
       else early.set(id, [...(early.get(id) ?? []), t]);
+    } else if (r[0] === 'p') {
+      const call = byId.get(id);
+      if (call?.part) call.lines = linesIn(r[2], r[3]);
     } else if (r[0] === 'e') {
       const call = byId.get(id);
       if (!call) continue;
@@ -190,7 +215,8 @@ export async function readRecording(file: string): Promise<Recording | null> {
       call.endLine = num(r[3]);
       if (call.how === 'returned') call.value = str(r[4]);
       if (call.how === 'raised' && Array.isArray(r[4])) call.raised = { type: str(r[4][0]) ?? 'exception', message: str(r[4][1]) };
-      call.lines = [...new Set([...nums(r[5]), ...nums(r[6])])].sort((a, b) => a - b);
+      call.lines = linesIn(r[5], r[6]);
+      call.part = r[9] === true;
       call.resumes = num(r[7]) ?? 0;
       call.outs = list(r[8]).map((o) => {
         const x = list(o);
@@ -209,6 +235,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
         if (what === 'tracer') rec.stopped = true;
         else if (what === 'gap') rec.gap = true;
         else if (what === 'dropped') rec.dropped = true;
+        else if (what === 'loose') rec.loose = true;
         else if (what === 'over') rec.over = Number(count);
         else if (what === 'threads') rec.threads = Number(count);
         else if (what === 'forks') rec.forks = Number(count);
@@ -217,12 +244,18 @@ export async function readRecording(file: string): Promise<Recording | null> {
       for (const m of list(r[3])) rec.modules.set(str(list(m)[0]) ?? '', str(list(m)[1]) ?? '');
     }
   }
+  for (const f of funcs) if (f && isFunction(f.kind) && !holdsDef(files[f.file]!.text, f)) f.kind = 'x';
+  for (const f of files) {
+    if (!f?.text) continue;
+    if (/\bdef __del__\b|\bsignal\.signal\(|\badd_signal_handler\(|\bweakref\.finalize\(|\bgc\.callbacks\b/.test(f.text)) rec.unseen = true;
+    if (/\bstart_new_thread\(/.test(f.text)) rec.loose = true;
+  }
   // Threads can write a call's row a moment out of turn; its number is the order it began in.
   calls.sort((a, b) => a.id - b.id);
   for (const c of calls) {
     const up = c.parent === null ? undefined : byId.get(c.parent);
     const kind = funcs[c.func]!.kind;
-    const here = isFunction(kind) || kind === 'l' ? 1 : 0;
+    const here = isFunction(kind) || kind === 'l' || kind === 'x' ? 1 : 0;
     c.depth = (up?.depth ?? 0) + here;
     c.importing = kind === 'm' || (up?.importing ?? false);
   }

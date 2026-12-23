@@ -106,6 +106,8 @@ export function notesOf(rec: Recording, values: boolean, importing: number): str
   if (rec.stopped) out.push('The recording stopped before the program did: something else took over Python\'s tracing, such as a debugger, a coverage tool or an interrupt. Later calls are missing.');
   if (rec.gap) out.push('Something else took over Python\'s tracing for a while and gave it back, such as a debugger or a test. Calls made in between are missing.');
   if (!rec.complete) out.push(`The program ended without a word to the recorder (os._exit, a signal, or another program in its place), so its last calls may be missing.${rec.capped ? ` The recording keeps the first ${rec.calls.length.toLocaleString('en-US')} calls, and the later ones could not be counted.` : ''}`);
+  if (rec.unseen) out.push('This code has signal handlers, a __del__ or the like. Python does not show the recorder a call of that kind that comes while the recorder itself is at work, so the counts are the least there were. A handler that looks at the stack, or stops the program, may show the recorder\'s own functions there.');
+  if (rec.loose) out.push('The program can start threads below Python\'s threading module. What runs in those is not followed.');
   out.push('It follows the Python code of this repository in one process. It does not follow C code, the inside of other packages, or other programs the command starts.');
   return out;
 }
@@ -208,7 +210,7 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
     } catch (err) {
       return done(null, [`No tour: the page could not be written to ${page} (${(err as Error).message}).`]);
     }
-    const left = counts.left === 0 ? '' : `; ${counts.left.toLocaleString('en-US')} of ${counts.calls.toLocaleString('en-US')} calls left out`;
+    const left = counts.left === 0 ? '' : `; ${counts.left.toLocaleString('en-US')} of ${counts.atLeast ? 'at least ' : ''}${counts.calls.toLocaleString('en-US')} calls left out`;
     return done(page, [...heard, `${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}, each a call that ran${left}.`, page]);
   } finally {
     fs.rmSync(out.dir, { recursive: true, force: true });

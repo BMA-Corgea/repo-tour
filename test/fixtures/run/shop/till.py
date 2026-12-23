@@ -78,3 +78,8 @@ def checkout(basket):
     asyncio.run(rest())
     on_a_thread()
     return "<img src=x onerror='window.__owned = 2'> \x1b[31m" + str(bill)
+
+
+def scan(basket):
+    """Never called."""
+    return basket

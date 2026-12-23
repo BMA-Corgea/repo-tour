@@ -74,6 +74,10 @@ describe('a model chooses the stops', () => {
     ['quoted text', 'It adds the prices and prints "thank you" at the end.', 'thank you'],
     ['another function of the repository, in lower case', 'It adds the prices once pay has taken the money.', 'once pay has'],
     ['a product it does not show', 'It adds the prices and sends them to Stripe.', 'Stripe'],
+    ['a product it does not show, in lower case', 'It adds the prices and keeps them in redis.', 'redis'],
+    ['a person', 'It adds the prices for alice.', 'alice'],
+    ['a function that never ran', 'It adds the prices and then calls scan.', 'calls scan'],
+    ['a number in words', 'It adds up twelve prices.', 'twelve prices'],
     ['two sentences', 'It adds the prices. Then it takes the discount off.', 'Then it takes'],
   ])('refuses a sentence that names %s, and keeps the recorded words', async (_what, say, trace) => {
     const a = await ask((id) => [{ call: id('total'), say }]);

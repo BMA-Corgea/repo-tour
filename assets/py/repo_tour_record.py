@@ -16,10 +16,11 @@ What it writes, one JSON list per line, to run-<pid>.jsonl:
       caller). outside: [module, function, line, file] when the direct caller is not the repository's own code.
   ["t", call, kind, what, line]
       a call, or something it called, opened a network connection, a process or a database (Python's audit events).
-  ["e", call, how, line, value, lines, inner lines, resumes, outs]
+  ["p", call, lines, inner lines]                        the lines of a call that is still open, as far as they are known
+  ["e", call, how, line, value, lines, inner lines, resumes, outs, in part]
       a call ended. how: r returned, x raised, o still open when the recording ended, u it ended at Python's recursion
       limit, where there was no room to look. outs: the functions outside the repository it called itself, as [line,
-      module, function, is it the standard library].
+      module, function, is it the standard library]. in part: tracing was off for a while as it ran, so lines may be missing.
   ["l"]                                                  the limit on calls was reached: later ones are only counted
   ["n", func, count]                                     how often a function ran in all, when that limit was reached
   ["z", calls, notes, modules]                           the end; a recording without it was cut off
@@ -33,7 +34,9 @@ Rules it keeps, because the program must not notice it:
   - before Python 3.13 a trace function that returns puts back the variables it was shown, so where closures share one it
     looks again as its very last act. Without that, two threads that share a counter would lose counts.
 What a program can still notice: an audit hook of its own sees this file's opens, and Python 3.9 and 3.10 keep a deleted
-argument until the next line, as they do under any trace function. If a signal handler raises while a trace function
+argument until the next line, as they do under any trace function. Python runs a signal handler, or a __del__, that comes
+while a trace function runs without tracing it: such a call is not seen, and a handler that looks at its frame, or raises,
+shows this file's functions on the stack. If a signal handler raises while a trace function
 runs, Python stops all tracing (the page says so), and 3.9 then names the last traced line in a traceback.
 """
 import sys
@@ -99,12 +102,12 @@ def _start():
     _realpath = own_path()["realpath"]
     _dumps = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"), check_circular=False).encode
     _b64 = binascii.b2a_base64
-    _ident = _thread.get_ident
     _settrace, _gettrace = sys.settrace, sys.gettrace
     _modules, _getframe = sys.modules, sys._getframe
+    _get = dict.get  # a namespace may be a dict of the program's own making
     TOUCHES = {"socket.connect": "network", "subprocess.Popen": "process", "sqlite3.connect": "database"}
     LAST_WORDS = frozenset(("os.exec", "os.kill"))  # the process may be about to end without a word
-    WATCHED = LAST_WORDS | frozenset(TOUCHES) | {"sys.settrace"}
+    WATCHED = LAST_WORDS | frozenset(TOUCHES) | {"sys.settrace", "_thread.start_new_thread"}
     cwd = os.getcwd()
 
     from opcode import opmap
@@ -125,23 +128,30 @@ def _start():
 
     # ---- values ------------------------------------------------------------------------------------------------
     # The same rules as src/scrub.ts. Whatever follows a secret's name is hidden to the end of its line.
+    # Every repeat is bounded, so that a long value cannot make a pattern slow.
     WORDS = (r"(?:passw|passphrase|passcode|pass(?![a-z])|pwd|(?<![a-z])(?:pw|pin|otp|jwt|creds?)(?![a-z])"
-             r"|secret|token|key|auth|cookie|session|credential|bearer)")
+             r"|secret|token(?!i[sz])|auth(?!or(?!i[sz]))|cookie|session|credential|bearer"
+             r"|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _\-])(?<!primary[ _\-])(?<!foreign[ _\-])key(?!board|word))")
     SECRET = re.compile(WORDS, re.I)
     NAME = re.compile(r"[\w.\-]{1,80}:?\Z")
     LOGIN_FLAG = re.compile(r"(?:-u|--(?:[\w\-]+-)?user(?:name)?)\Z", re.I)
-    URL_LOGIN = re.compile(r"(\b[a-z][a-z0-9+.\-]*://)[^\r\n]*@", re.I)
-    URL_CUT = re.compile(r"(\b[a-z][a-z0-9+.\-]*://)[^\r\n/]*$", re.I)
-    NAMED = re.compile(r"([\w.\-]*" + WORDS + r"[\w.\-]*[\"']?\s*[=:]\s*)[^\r\n]+", re.I)
-    FLAG = re.compile(r"((?<![\w\-])--?[\w\-]*" + WORDS + r"[\w\-]*[\"',]*\s+)(?!-)[^\r\n]+", re.I)
-    LOGIN = re.compile(r"((?<![\w\-])(?:-u|--(?:[\w\-]+-)?user(?:name)?)[\s=]*[\"']?[^\s:=\"']+:)[^\s]+", re.I)
-    TOLD = re.compile(r"(" + WORDS + r"\w*\s+(?:(?:is|was)\s+)?[\"']?)(?=\S*\d)\S{4,}", re.I)  # "bad password abc123"
+    URL_LOGIN = re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://)[^\r\n]*@", re.I)
+    URL_CUT = re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://)[^\r\n/]*$", re.I)
+    BARE_LOGIN = re.compile(r"((?<![^\s\"'(\[{,=])(?!mailto:)[^\s:/@\"'<>=]{1,64}:)(?!//)[^\s\"'<>]{1,200}@(?=\w)", re.I)  # me:pw@host
+    NAMED = re.compile(r"(" + WORDS + r"(?![\w.\-]{0,60}\.py\b)[\w.\-]{0,60}[\\\"']{0,8}\s{0,8}(?:[=:](?!:)"
+                       r"|,\s{0,8}[\\\"']{1,8}(?:value|val|default|content|data)[\\\"']{1,8}\s{0,8}:)\s{0,8})[^\r\n]+", re.I)
+    FLAG = re.compile(r"((?<![\w\-])--?[\w\-]{0,60}?" + WORDS + r"[\w\-]{0,60}[\"',]{0,4}\s{1,8})(?!--|-\w(?:\s|$))[^\r\n]+", re.I)
+    TAGGED = re.compile(r"(<[^<>\s/]{0,60}?" + WORDS + r"[^<>]{0,100}>)[^<\r\n]+", re.I)  # <password>...
+    HOLDS = re.compile(r"(?:value|val|default|content|data)\Z", re.I)
+    LOGIN = re.compile(r"((?<![\w\-])(?:-u|--(?:[\w\-]{1,60}-)?user(?:name)?)[\s=]{0,8}[\"']?[^\s:=\"']{1,200}:)[^\s]+", re.I)
+    TOLD = re.compile(r"(" + WORDS + r"\w{0,40}\s{1,8}(?:(?:is|was)\s{1,8})?[\"']?)(?:(?=\S{0,200}\d)\S{4,}"
+                      r"|\S{1,200}(?=\s{1,8}(?:is|was)\s{1,8}(?:refused|rejected|wrong|invalid|incorrect|denied|not)\b))", re.I)  # "bad password abc123"
     SCHEME = re.compile(r"\b(bearer|basic|digest|negotiate)\s+[\w.~+/=\-]{6,}", re.I)
     SHAPED = re.compile(
         r"\b(?:sk|pk|rk)[-_][\w\-]{12,}|\bgh[pousr]_\w{16,}|\bgithub_pat_\w{16,}|\bxox[a-z]-[\w\-]{8,}|\bAKIA[0-9A-Z]{12,}"
         r"|\beyJ[\w\-]{8,}\.[\w\-]+(?:\.[\w\-]*)?|\bAIza[\w\-]{20,}|-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*", 0)
     HIDDEN = "\u2039hidden\u203a"
-    WINDOW = 4096
+    WINDOW = 1024
     _tname = type.__dict__["__name__"].__get__
     _args = BaseException.__dict__["args"].__get__
     _islice = itertools.islice
@@ -150,12 +160,16 @@ def _start():
         """The start of a string with nothing in it that looks like a secret. Hidden first, shortened after."""
         cut = len(s) > WINDOW
         s = s[:WINDOW]
-        s = URL_LOGIN.sub(hide_login, s)
-        if cut:
-            s = URL_CUT.sub(hide, s)
-        s = TOLD.sub(hide, LOGIN.sub(hide, FLAG.sub(hide, NAMED.sub(hide, s))))
-        s = SCHEME.sub(hide_scheme, s)
-        return SHAPED.sub(HIDDEN, s)
+        if "://" in s:
+            s = URL_LOGIN.sub(hide_login, s)
+            if cut:
+                s = URL_CUT.sub(hide, s)
+        if "@" in s:
+            s = BARE_LOGIN.sub(hide_bare, s)
+        if SECRET.search(s) is not None:
+            s = TOLD.sub(hide, FLAG.sub(hide, NAMED.sub(hide, TAGGED.sub(hide, s))))
+        s = SHAPED.sub(HIDDEN, SCHEME.sub(hide_scheme, LOGIN.sub(hide, s)))
+        return s[:-64] if cut else s  # a secret cut short at the window's edge has lost its shape
 
     # Functions, not templates: for a template with a backslash, `sub` imports whatever `re` the program has.
     def hide(m):
@@ -163,6 +177,9 @@ def _start():
 
     def hide_login(m):
         return m.group(1) + HIDDEN + "@"
+
+    def hide_bare(m):
+        return m.group(0) if HIDDEN in m.group(0) else m.group(1) + HIDDEN + "@"
 
     def hide_scheme(m):
         return m.group(1) + " " + HIDDEN
@@ -205,7 +222,11 @@ def _start():
             except RuntimeError:  # another thread changed it meanwhile
                 return "<%s>" % _tname(t)
             if t is dict:
-                parts = [show(k, depth + 1, 40) + ": " + (HIDDEN if secret_key(k) else show(w, depth + 1, 40)) for k, w in items]
+                # {"name": "DB_PASSWORD", "value": "..."}: one item says what the other is
+                record = any([type(w) is str and hides_next(w, None) for k, w in items])
+                parts = [show(k, depth + 1, 40) + ": " + (
+                    HIDDEN if secret_key(k) or (record and type(k) is str and HOLDS.match(k) is not None) else show(w, depth + 1, 40))
+                    for k, w in items]
             elif t is tuple or t is list:  # ("Authorization", "..."), ["--password", "..."], ["-u", "me:..."]
                 parts, before = [], None
                 for w in items:
@@ -259,10 +280,12 @@ def _start():
     loaded = {}   # co_filename -> the hash of its source when its module last ran
     standard = {}  # co_filename of a file outside the repository -> is it the standard library's
     funcs = {}    # id(code) -> Func; a Func keeps its code, so the id is never used again
-    threads = {}  # thread ident -> its number, in the order seen
+    here_is = _thread._local()  # each thread's number, in the order seen; its ident would be used again
+    threads = []
+    held = [b""]  # bytes that are still to be written
     open_calls = {}
     notes = []
-    state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "dropped": False, "rows": 0, "due": 0.0, "full": FLUSH}
+    state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "loose": False, "dropped": False, "rows": 0, "due": 0.0, "full": FLUSH}
 
     def flush(wait=False):
         # the file is opened by name each time: a program that closes every descriptor cannot make this write elsewhere
@@ -271,24 +294,29 @@ def _start():
         try:
             began = _clock()
             n = len(buf)
-            data = "".join([_dumps(x) + "\n" for x in buf[:n]]).encode("ascii")
+            rows = buf[:n]
+            for call in list(open_calls.values()):  # their lines so far: a program that ends without a word leaves these
+                known = len(call.lines) + len(call.inner)
+                if known != call.told:
+                    call.told = known
+                    rows.append(["p", call.id, sorted(call.lines), sorted(call.inner)])
+            data = held[0] + "".join([_dumps(x) + "\n" for x in rows]).encode("ascii")
+            held[0] = data  # kept until it is written: at the edge of the stack, or with no descriptor left, any step can fail
+            del buf[:n]
+            state["rows"] += len(rows)
             fd = _open(out_path, _APPEND, 0o600)
             try:
                 while data:
                     data = data[_write(fd, data):]
+                    held[0] = data
             finally:
                 _close(fd)
-            del buf[:n]  # only now: at the edge of the stack any step above can fail, and the rows are still needed
-            state["rows"] += n
             state["full"] = FLUSH
             now = _clock()
             state["due"] = now + min(0.25, 20 * (now - began))
-        except RecursionError:
+        except (RecursionError, OSError):  # no room, no descriptor, no space: later, perhaps
             state["full"] = len(buf) + FLUSH
             state["due"] = _clock() + 0.25
-        except OSError:
-            state["on"] = False
-            _settrace(None)
         finally:
             lock.release()
 
@@ -398,7 +426,7 @@ def _start():
 
     class Call(object):
         """One call of one function: its trace function is its frame's f_trace, so a resumed generator finds it again."""
-        __slots__ = ("id", "func", "lines", "inner", "exc", "at", "seen", "resumes", "outs", "have", "cut")
+        __slots__ = ("id", "func", "lines", "inner", "exc", "at", "seen", "resumes", "outs", "have", "cut", "told", "part")
 
         def __init__(self, func):
             self.id = next(call_ids)
@@ -410,6 +438,8 @@ def _start():
             self.seen = None   # the only exception this call has met, or False once it has met two
             self.resumes = 0
             self.outs = None
+            self.told = 0      # how many of its lines are written down
+            self.part = False  # tracing was off for a while as it ran
             self.cut = False   # it ended with no room to look at how
             self.have = None   # 3.11 and 3.12: the variables as they were shown, emptied at the next event
 
@@ -429,8 +459,13 @@ def _start():
 
         def note(self, frame, event, arg):
             if event == "line":
-                self.lines.add(frame.f_lineno)
                 self.exc = None
+                if frame.f_lineno not in self.lines:
+                    self.lines.add(frame.f_lineno)
+                    try:
+                        pace()
+                    except RecursionError:
+                        pass
             elif event == "return":
                 code, at = self.func.bytes, frame.f_lasti
                 op = code[at] if at >= 0 else -1
@@ -462,7 +497,7 @@ def _start():
 
         def end(self, how, line, value):
             row = ["e", self.id, how, line, value, sorted(self.lines), sorted(self.inner - self.lines), self.resumes,
-                   sorted(self.outs) if self.outs else []]
+                   sorted(self.outs) if self.outs else [], self.part]
             if self.id not in open_calls:
                 return
             del open_calls[self.id]
@@ -497,7 +532,7 @@ def _start():
 
     def when_threading_is_loaded(frame, event, arg):
         """The threads the program starts are followed through its own copy of threading."""
-        if event == "return" and "_trace_hook" in frame.f_globals:
+        if event == "return" and _get(frame.f_globals, "_trace_hook", TOUCHES) is not TOUCHES:
             frame.f_globals["_trace_hook"] = on_call
         return when_threading_is_loaded
 
@@ -512,7 +547,7 @@ def _start():
     def left(call, line, frame):
         """A call went straight from the repository's code into someone else's."""
         code = frame.f_code
-        module, name = frame.f_globals.get("__name__"), code.co_filename
+        module, name = _get(frame.f_globals, "__name__"), code.co_filename
         if type(module) is not str or name[:1] == "<" or code.co_name[:1] == "<" or code.co_name == "__del__":
             return
         if name not in standard:
@@ -522,17 +557,29 @@ def _start():
             call.outs = set()
         call.outs.add((line, module, code.co_name, standard[name]))
 
+    def in_part():
+        for call in list(open_calls.values()):
+            call.part = True
+
     def on_audit(event, args):
         if event not in WATCHED or not state["on"]:
             return
         try:
             if event == "sys.settrace":
-                state["gap"] = state["gap"] or (_getpid() == pid and _gettrace() is on_call)
+                if _getpid() == pid and _gettrace() is on_call:
+                    state["gap"] = True
+                    in_part()
                 return
         except RecursionError:  # 3.9 itself: a trace function that has no room to start is taken off
             state["dropped"] = True
             return
         if _getpid() != pid:
+            return
+        if event == "_thread.start_new_thread":  # 3.12 and later say so; threading's own threads are followed
+            f = args[0]
+            f = f.__func__ if type(f) is TRACE else None
+            if type(f) is not type(on_audit) or f.__code__.co_name != "_bootstrap":
+                state["loose"] = True
             return
         if event in LAST_WORDS:
             flush()
@@ -569,12 +616,14 @@ def _start():
             call = None if back is None else owner(back)
             if call is not None and (call.outs is None or len(call.outs) < MAX_OUTS):
                 left(call, back.f_lineno, frame)
-            if code.co_name == "<module>" and frame.f_globals.get("__name__") == "threading":
+            if code.co_name == "<module>" and _get(frame.f_globals, "__name__") == "threading":
                 frame.f_trace_lines = False
                 return when_threading_is_loaded
             return None
         again = frame.f_trace
         if again is not None:
+            if again is passed or is_inner(frame):
+                return again
             call = owner(frame)
             if call is not None:
                 if call.id in open_calls:
@@ -585,7 +634,7 @@ def _start():
         if func is None:
             if code.co_name == "<module>":
                 file = loaded_again(name, file)
-            func = funcs[id(code)] = Func(code, file, frame.f_globals.get("__name__"))
+            func = funcs[id(code)] = Func(code, file, _get(frame.f_globals, "__name__"))
         # the nearest call of the repository's own above this one, and the line it stood at
         above = frame.f_back
         parent = direct = below = None
@@ -615,12 +664,14 @@ def _start():
         func.count += 1
         outside = None
         if direct is not None:
-            module = direct.f_globals.get("__name__")
+            module = _get(direct.f_globals, "__name__")
             outside = [module if type(module) is str else "?", direct.f_code.co_name, direct.f_lineno,
                        direct.f_code.co_filename]
-        ident = _ident()
-        if ident not in threads:
-            threads[ident] = len(threads)
+        try:
+            thread = here_is.number
+        except AttributeError:
+            thread = here_is.number = len(threads)
+            threads.append(None)
         values = have = None
         if VALUES and func.names and func.count <= MAX_VALUED:
             have = frame.f_locals
@@ -629,7 +680,7 @@ def _start():
         if READ_BACK:
             call.have = have
         line = None if above is None else below or above.f_lineno
-        buf.append(["c", call.id, func.id, None if parent is None else parent.id, line, outside, threads[ident], values])
+        buf.append(["c", call.id, func.id, None if parent is None else parent.id, line, outside, thread, values])
         open_calls[call.id] = call
         try:
             pace()
@@ -662,9 +713,12 @@ def _start():
             return
         state["on"] = False
         if _gettrace() is not on_call and _gettrace() is not first_call:
+            in_part()
             notes.append("dropped" if state["dropped"] else "tracer")
         elif state["gap"]:
             notes.append("gap")
+        if state["loose"]:
+            notes.append("loose")
         _settrace(None)
         threads_too(None)
         if state["over"]:

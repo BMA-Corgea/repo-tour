@@ -89,6 +89,9 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
   secret. `--no-values` leaves them all out. Look the page over before you share it.
 - It follows one process. It does not follow C code, the inside of other packages, or other
   programs the command starts.
+- Python hides from a recorder what runs while the recorder itself is at work. So a signal handler
+  or a `__del__` can go unseen, and the error text of a Ctrl-C can name the recorder's own file.
+- When a run ends suddenly, or something else takes over tracing, counts read "at least".
 
 ## Also
 

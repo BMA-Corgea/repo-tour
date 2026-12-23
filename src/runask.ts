@@ -7,6 +7,7 @@
  */
 import { scrubSource } from './scrub.js';
 import { describeCalls, MAX_STOPS, offersOf, outsideName, PlanRefused, type RunPlan, type RunStop } from './runplan.js';
+import { isPlain, NUMBER_WORDS, stemsOf } from './plainwords.js';
 import { sourceLines, type Recording } from './runrecord.js';
 import type { LlmChoice, runLlm } from './llm.js';
 
@@ -73,7 +74,10 @@ ${rows.join('\n\n')}
 const words = (s: string): string[] => s.match(/[A-Za-z_]\w*|\d+/g) ?? [];
 
 const GRAMMAR = new Set('a an the this that these those it its is are was be been has have had do does not no and or but if then else when while so to of in on at by as for from with into out up down over under all any each every one both only also before after than i'.split(' '));
-const COMMON = new Set('HTTP HTTPS URL URLs URI JSON API HTML XML CSV SQL TCP UDP TLS SSL IP DNS UTF ASCII ANSI CLI OS ID IDs Python Unicode'.split(' '));
+const COMMON = new Set('HTTP HTTPS URL URLs URI JSON API HTML XML CSV SQL TCP UDP TLS SSL IP DNS UTF ASCII ANSI CLI OS ID IDs WSGI ASGI UUID MIME Python Unicode'.split(' '));
+
+const CALLS = /^(?:call|invoke|run|use|start|enter|named|via|through)(?:s|ed|d|ing)?$|^(?:calling|using|invoking|running)$/i;
+const CALLED = /^(?:function|method|class|module|package|file|helper|property|decorator)$/i;
 
 /** Why a sentence cannot stand on this stop, or null when it can. `known` holds every name in the recording. */
 export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: Set<string>): string | null {
@@ -105,14 +109,24 @@ export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: 
     if (w) return `it names ${w}`;
   }
   for (const m of rest.matchAll(/\d+/g)) if (!has.has(m[0])) return `it states ${m[0]}`;
-  // Names that are also plain words. A name of this repository that the stop does not show is refused even where it may
-  // be meant as English: the usual sentence takes its place, so a wrong guess costs little. So is any other capitalised
-  // word inside the sentence, which is a product or a class ("stores it in Redis").
-  const plain = [...rest.matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]);
+  // Then every word left: one the stop shows, or an everyday one. Anything else may be a name (redis, alice). A function of
+  // this repository whose name is an everyday word is refused where the sentence uses it as a name ("calls send", "the
+  // send function"). A capitalised word inside the sentence always is. The usual words take the place of a refused
+  // sentence, so a wrong guess costs little.
+  const parts = new Set([...has].flatMap((w) => w.split(/_|(?<=[a-z0-9])(?=[A-Z])/)).filter(Boolean).flatMap(stemsOf));
+  const plain = [...rest.replace(/n['\u2019]t\b|['\u2019](?:s|re|ve|ll|d)\b/g, '').matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]);
   for (let i = 0; i < plain.length; i++) {
     const w = plain[i]!;
-    if (has.has(w) || GRAMMAR.has(w.toLowerCase())) continue;
-    if (known.has(w) || (i > 0 && /^[A-Z]/.test(w) && !COMMON.has(w))) return `it names ${w}`;
+    const low = w.toLowerCase();
+    if (has.has(w)) continue;
+    const n = NUMBER_WORDS.get(low);
+    if (n !== undefined && !has.has(String(n))) return `it states ${w}`;
+    if (n !== undefined || GRAMMAR.has(low)) continue;
+    if (COMMON.has(w)) continue;
+    if (i > 0 && /^[A-Z]/.test(w)) return `it names ${w}`;
+    const asName = CALLS.test(plain[i - 1] ?? '') || CALLED.test(plain[i + 1] ?? '');
+    if (known.has(low) && (asName || !isPlain(w))) return `it names ${w}`;
+    if (!isPlain(w) && !stemsOf(w).some((x) => parts.has(x))) return `it says ${w}, which the stop does not show`;
   }
   return null;
 }
@@ -120,7 +134,11 @@ export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: 
 function namesIn(rec: Recording): Set<string> {
   const known = new Set<string>();
   for (const f of rec.funcs) if (f) for (const w of words(f.qual)) known.add(w);
-  for (const f of rec.files) if (f) known.add(f.path.split('/').pop()!.replace(/\.py$/, ''));
+  for (const f of rec.files) {
+    if (!f) continue;
+    known.add(f.path.split('/').pop()!.replace(/\.py$/, ''));
+    for (const m of (f.text ?? '').matchAll(/^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)/gm)) known.add(m[1]!);   // the ones that never ran too
+  }
   known.delete('locals');
   return known;
 }

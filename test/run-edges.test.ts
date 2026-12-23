@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordRun } from '../src/runrecord.js';
 import { runTour, type RunTour } from '../src/runcmd.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -55,6 +56,16 @@ function plain(py: string, script: string, args: string[] = []): Promise<[number
     c.stderr.on('data', (b: Buffer) => { err += b.toString('utf8'); });
     c.on('close', (code) => resolve([code, out, err]));
   });
+}
+/** Every row the recorder wrote, for what a page would not show. */
+async function recorded(py: string, script: string): Promise<string> {
+  const repo = path.join(dir, 'edge');
+  const r = await recordRun({ root: repo, command: [py, script], cwd: repo, values: true, stdio: 'pipe', env: ENV });
+  const data = path.join(r.dir, 'data');
+  const rows = fs.readdirSync(data).filter((f) => f.endsWith('.jsonl')).map((f) => fs.readFileSync(path.join(data, f), 'utf8')).join('');
+  fs.rmSync(r.dir, { recursive: true, force: true });
+  if (!rows.includes('main')) throw new Error('no rows were read');
+  return rows;
 }
 const lines = (script: string, s: Stop): string[] => {
   const text = fs.readFileSync(path.join(dir, 'edge', script), 'utf8').split('\n');
@@ -124,6 +135,30 @@ describe('what is recorded is what happened', () => {
     }));
   }, 60_000);
 
+  it('counts a function that first ran past the limit, and a generator once however often it goes on', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'late.py', [], 40);
+      expect([v, t.html.match(/[\d,]+ calls to \d+ functions ran/)?.[0]]).toEqual([v, '63 calls to 4 functions ran']);
+      expect(t.html).not.toContain('At least');
+    }));
+  }, 60_000);
+
+  it('does not show code made while the program ran as lines of the file whose name it was given', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'generated.py');
+      expect([v, t.stdout]).toEqual([v, 'read by 0\n']);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main']]);
+    }));
+  }, 60_000);
+
+  it('counts the threads, not the numbers Python gives them, and shows what ran in them', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'threads.py');
+      expect([v, t.html.match(/The code ran in \d+ threads/)?.[0]]).toEqual([v, 'The code ran in 7 threads']);
+      expect([v, t.by('work').times]).toEqual([v, 6]);
+    }));
+  }, 60_000);
+
   it('says "a generator expression", not "a lambda", and that a generator was started', async () => {
     const t = await tour(PY, 'words.py');
     expect(t.by('price').text).toMatch(/^A generator expression called it from line \d+\./);
@@ -152,22 +187,64 @@ describe('secrets that a value\'s own name does not give away', () => {
       expect(t.by('odd').values).toEqual([['thing', '<Odd>']]);
     }));
   }, 60_000);
+
+  it('are hidden inside texts and records, plain words are not, and the search does not slow the program', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'texts.py');
+      expect([v, t.stdout]).toEqual([v, 'quick\n']);
+      expect(t.by('plain').values).toEqual([['value', "'sort key: name, then more words'"]]);
+      expect(t.by('names').values).toEqual([['author', "'ann'"], ['monkey', "'banana'"], ['keyboard', "'qwerty'"], ['sort_key', "'size'"]]);
+      expect(t.by('leaves').endName).toBe('Raised');
+      const all = (await recorded(py, 'texts.py')).split('\n').filter((x) => x.includes('hunter2'));
+      expect([v, all.map((x) => x.slice(0, 200))]).toEqual([v, []]);
+    }));
+  }, 90_000);
 });
 
 describe('a recording that is not whole says so', () => {
+  it('a sudden end keeps the lines and calls so far, and claims no whole count', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'leaves.py', ['many']);
+      expect([v, t.code]).toEqual([v, 4]);
+      expect([v, lines('leaves.py', t.by('main'))]).toEqual([v, expect.arrayContaining(['total = 0', 'total = count(total)'])]);
+      expect(t.by('main').text).toMatch(/At least \d+ of its \d+ lines of code ran/);
+      expect(t.by('count').text).toMatch(/It ran at least [\d,]+ times/);
+      expect(t.html).toMatch(/At least [\d,]+ calls to 2 functions ran/);
+      expect(t.html).not.toContain('None is left out');
+    }));
+  }, 60_000);
+
+  it('goes on recording once a program that used up every open file gives them back', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'files.py');
+      expect([v, t.stdout, t.stops.map((s) => s.title)]).toEqual([v, 'ok\n', ['main', 'grab', 'full', 'after']]);
+    }));
+  }, 60_000);
+
+  it('names what Python does not show it: signal handlers, and threads below the threading module', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'unseen.py');
+      expect(t.html).toContain('Python does not show the recorder a call of that kind');
+      expect(t.html).toContain('threads below Python');
+      expect([v, t.html.includes('At least')]).toEqual([v, true]);
+    }));
+  }, 60_000);
+
   it.each([['exit', 3, 'worked\n'], ['term', 143, 'worked\n'], ['exec', 0, 'worked\nagain\n']])('the program ends by %s', async (how, code, out) => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const t = await tour(py, 'leaves.py', [how]);
       expect([v, t.code, t.stdout]).toEqual([v, code, out]);
       expect(t.stops.map((s) => s.title)).toEqual(expect.arrayContaining(['main', 'work']));
       expect(t.html).toContain('The program ended without a word to the recorder');
+      expect([v, lines('leaves.py', t.by('main'))]).toEqual([v, expect.arrayContaining(['work()', `if how == "${how}":`])]);
     }));
   }, 60_000);
 
   it('something else traced for a while', async () => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const t = await tour(py, 'traced.py');
-      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'one', 'three']]);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'quiet', 'one', 'three']]);
+      expect([v, t.by('quiet').text]).toEqual([v, expect.stringMatching(/At least \d of its 6 lines of code ran/)]);
       expect(t.html).toContain('Calls made in between are missing');
     }));
   }, 60_000);
