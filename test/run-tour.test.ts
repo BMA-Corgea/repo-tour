@@ -138,21 +138,25 @@ describe('the stops are calls that ran', () => {
 });
 
 describe('a recording made another way agrees', () => {
-  it.skipIf(MONITORS.length === 0).each(MONITORS)('on Python %s: every call, its lines and its caller', async (_v, py) => {
+  const RUNS = MONITORS.flatMap(([v, py]) => [[v, 'app.py', py, 7, 323], [v, 'loops.py', py, 0, 5]] as const);
+  it.skipIf(RUNS.length === 0).each(RUNS)('on Python %s, %s: every call, its lines and its caller', async (_v, script, py, code, calls) => {
     const out = path.join(scratch, `other-${pages++}.json`);
-    const other = spawnSync(py, [path.join(FIXTURE, 'other_recorder.py'), out, repo, 'app.py'], { cwd: repo, env: ENV, encoding: 'utf8' });
-    expect(other.status).toBe(7);
+    const other = spawnSync(py, [path.join(FIXTURE, 'other_recorder.py'), out, repo, script], { cwd: repo, env: ENV, encoding: 'utf8' });
+    expect(other.status).toBe(code);
     type Row = { file: string; name: string; first: number; lines: number[]; by: [string, number] | null };
     const theirs = JSON.parse(fs.readFileSync(out, 'utf8')) as Row[];
-    const rec = await recordingOf([py, 'app.py']);
+    const rec = await recordingOf([py, script]);
     const byId = new Map(rec.calls.map((c) => [c.id, c]));
     const ours = rec.calls.filter((c) => /^[dga]$/.test(rec.funcs[c.func]!.kind)).map((c): Row => {
       const f = rec.funcs[c.func]!;
       const up = c.parent === null ? null : rec.files[rec.funcs[byId.get(c.parent)!.func]!.file]!.path;
       return { file: rec.files[f.file]!.path, name: f.name, first: f.firstLine, lines: [...c.lines].sort((a, b) => a - b), by: up === null ? null : [up, c.line!] };
     });
-    expect(ours).toHaveLength(323);
+    expect(ours).toHaveLength(calls);
     expect(ours).toEqual(theirs);
+    if (script === 'loops.py') expect(ours.map((c) => [c.name, c.lines])).toEqual([
+      ['cells', [2, 3, 4, 6]], ['cells', [2, 4, 6]], ['nested', [10, 11, 12, 13, 15]], ['later', [20, 22]], ['read', [27]],
+    ]);
   }, 60_000);
 });
 

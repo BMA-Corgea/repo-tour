@@ -7,7 +7,8 @@ program; this one is a sys.monitoring tool (Python 3.12 or later) that starts th
     python other_recorder.py OUT.json ROOT -m MODULE [ARGS...]
 
 OUT.json: [{"file", "name", "first", "lines", "by": [file, line] or null}], one for each call of a function in ROOT, in
-the order the calls began. "by" is the nearest caller in ROOT and the line it was on.
+the order the calls began. "by" is the nearest caller in ROOT and the line it was on. A line that ran inside a
+comprehension or a generator expression is a line of the call that holds it, while that call is running.
 """
 import atexit, json, os, runpy, sys
 
@@ -15,6 +16,7 @@ out, root, *argv = sys.argv[1:]
 out, root = os.path.abspath(out), os.path.realpath(root) + os.sep
 SKIP = {"site-packages", "dist-packages", ".venv", "venv", "node_modules", ".git"}
 MADE = ("<module>", "<listcomp>", "<setcomp>", "<dictcomp>", "<genexpr>", "<lambda>")
+LOOPS = MADE[1:5]
 mon, calls, live, known = sys.monitoring, [], {}, {}
 E = mon.events
 
@@ -31,6 +33,11 @@ def inside(code):
 
 def is_function(code):
     return code.co_name not in MADE and code.co_flags & 0x2  # CO_NEWLOCALS: a class body has none
+
+
+def holds(outer, code):
+    """Whether `code` is a loop written in `outer`, or in another loop there."""
+    return any(c is code or c.co_name in LOOPS and holds(c, code) for c in outer.co_consts if hasattr(c, "co_consts"))
 
 
 def start(code, _offset):
@@ -54,9 +61,15 @@ def start(code, _offset):
 def line(code, number):
     if inside(code) is None:
         return mon.DISABLE
-    held = live.get(id(sys._getframe(1)))
-    if held:
-        held[1]["lines"].add(number)
+    frame = sys._getframe(1)
+    while frame is not None:
+        held = live.get(id(frame))
+        if held and (frame.f_code is code or code.co_name in LOOPS and holds(frame.f_code, code)):
+            held[1]["lines"].add(number)
+            break
+        if code.co_name not in LOOPS:
+            break
+        frame = frame.f_back
     return None
 
 
