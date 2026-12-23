@@ -13,10 +13,10 @@ here and found via the reference table below.
 - **Foreman run 2026-12-23 (the audience lane; GA-30 for T-114 and T-115, GA-28 for T-100):** **T-114** (`43d24b9`) and
   **T-115** (`83824ac`) landed on local main, are not pushed, and wait at uat for the owner's accept. `repo-tour short`
   makes one voiced phone clip (1080x1920) of one real function, read from git at a pinned commit, with the license checked.
-  `repo-tour run` records a Python command and tours only the calls that ran. The full suite on T-115's files: 1400
-  passed, 0 failed, 2 skipped. Two fixes to T-115 are being built on `fix/T-115-before-push`: during Play on a phone, a small
-  nudge stops the page following; and a clip plan that shows two functions in one stop can say lines didn't run when they
-  did. **T-100** is on `feat/T-100-clip-stage-window` at `717514e`: a clip's code panel grows as far as H.264 level 4.2
+  `repo-tour run` records a Python command and tours only the calls that ran. The full suite on T-115's first landing: 1400
+  passed, 0 failed, 2 skipped. Two fixes followed (`fix/T-115-before-push`, `f46b135`): Play on a phone goes on following
+  after a small nudge of the page, and a clip's stop that shows another function's lines is refused, because it could
+  say they didn't run when they did. **T-100** is on `feat/T-100-clip-stage-window` at `717514e`: a clip's code panel grows as far as H.264 level 4.2
   allows and is never under 420 px. Its review found two medium problems, not fixed. Filed: **T-116**, **T-117**, **T-118**.
 - **Foreman run 2026-12-09 (the tour lane):** **T-104** is built, reviewed twice and voiced on a branch, and not
   landed: `fix/T-104-env-heard-as-end` at `d8a7ccd`, pushed. When the ear mishears a short file word said right after
