@@ -273,7 +273,7 @@ describe('a recording that is not whole says so', () => {
     }));
   }, 60_000);
 
-  it.each([['signal'], ['choice'], ['alias'], ['weakref']])('names a handler set in other words: %s', async (how) => {
+  it.each([['signal'], ['choice'], ['interrupt'], ['alias'], ['weakref']])('names a handler set in other words: %s', async (how) => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const t = await tour(py, 'callbacks.py', [how]);
       expect([v, t.html.includes('Python does not show the recorder a call of that kind')]).toEqual([v, true]);
@@ -387,6 +387,20 @@ describe('the totals are true', () => {
       expect([v, long.html.match(/[\d,]+ calls to \d+ functions ran/)?.[0]]).toEqual([v, '62 calls to 3 functions ran']);
     }));
   }, 60_000);
+
+  it('counts no lambda among the calls it says were only counted', async () => {
+    const t = await tour(PY, 'mixed.py', [], 40);
+    const num = (re: RegExp): number[] => re.exec(t.html)!.slice(1).map((x) => Number(x.replace(/,/g, '')));
+    const [kept, of, rest] = num(/keeps the first ([\d,]+) of those ([\d,]+) calls\. The other ([\d,]+) were only counted/);
+    expect([of, kept! + rest!]).toEqual([61, 61]);   // main and 60 ticks; the 60 lambdas have a line of their own
+    expect(t.html).toContain('60 calls of lambdas or generator expressions also ran');
+  }, 30_000);
+
+  it('calls a function with no name of its own unnamed, not a lambda', async () => {
+    const t = await tour(PY, 'unnamed.py');
+    expect(t.by('seen').from_).toMatch(/^an unnamed function, unnamed\.py line \d+$/);
+    expect(t.by('seen').text).toMatch(/^An unnamed function called it from line \d+\./);
+  }, 30_000);
 
   it('says where the list of calls into other packages is cut', async () => {
     const lib = path.join(dir, 'lib');
