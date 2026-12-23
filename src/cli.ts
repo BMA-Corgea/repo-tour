@@ -69,7 +69,7 @@ import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
 import { prepareClip, repoOfPage, spoken, findRecorder, runClip, outDir, ClipRefusal } from './clip.js';
 import { narrate as narrateStop } from './narrate.js';
-import { prepareShort, voiceShort, shortPage, recordShort, stillStretches, SHORT_FPS, SHORT_MAX_S, SHORT_STILL_S } from './short.js';
+import { claimOut, prepareShort, voiceShort, shortPage, recordShort, stillStretches, SHORT_FPS, SHORT_MAX_S, SHORT_STILL_S } from './short.js';
 import {
   voiceStops, voiceLine, knownNames, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, voiceRecord, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
   type VoiceResult, type BesideFile, type PageVoice,
@@ -370,8 +370,8 @@ const USAGE: CommandUsage[] = [
     line: ['repo-tour short <plan.json> --out DIR                   a plan as one voiced, captioned phone clip'],
     more: [
       'One phone clip from a plan: 1080 x 1920, 30 fps, under a minute, voiced, with captions. The code on',
-      'screen is read from git at the commit the plan names, and a plan whose lines differ from that commit',
-      'is refused. Needs the motion kit\'s narrate and clip.mjs (or their paths in REPO_TOUR_NARRATE and',
+      'screen is read from git at the commit the plan names, and a plan whose lines, version or license differ',
+      'from what is there is refused. Needs the motion kit\'s narrate and clip.mjs (or their paths in REPO_TOUR_NARRATE and',
       'REPO_TOUR_CLIP). A clip whose picture stands still for over 1.5 s before its end card is kept, and',
       'the command says where and exits 1.',
       '',
@@ -735,11 +735,11 @@ async function main(): Promise<void> {
       if (args.target === '.') throw new ClipRefusal('name a plan: repo-tour short <plan.json> --out DIR');
       if (!args.out) throw new ClipRefusal('--out needs a folder');
       const short = prepareShort(args.target);
-      const out = outDir({ out: args.out, repoName: short.name, from: 1, to: 1 });
+      const out = outDir({ out: args.out, repoName: short.name, from: 1, to: 1, repoPath: short.repo });
       const recorder = findRecorder();
-      console.log(`\nrepo-tour short — ${inert(short.name)} ${inert(short.version)}`);
+      console.log(`\nrepo-tour short — ${inert([short.name, short.version].filter(Boolean).join(' '))}`);
       console.log(`  code               ${inert(short.file)} at ${short.commit.slice(0, 7)}: ${short.code.flat().length} lines, read from git, as the plan expects`);
-      fs.mkdirSync(out, { recursive: true });
+      claimOut(out);
       const voice = await voiceShort(short, out, defaultNarrate());
       const s = voice.timings.duration;
       console.log(`  voice              ${spoken(s)}${voice.reused ? ', from the last run (the script is the same)' : ''}`);
