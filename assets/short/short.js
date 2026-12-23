@@ -99,10 +99,13 @@
   const lineList = D.code.map((r) => (r.length > 1 ? `${r[0].n}-${r[r.length - 1].n}` : r[0].n)).join(', ');
   // a path too long for the line loses its first folders, and says so
   const room = Math.floor((W - 40) / 8.4) - `:${lineList} @ 1234567`.length;
-  let place = D.file; while (place.length > room && /[/]/.test(place.replace(/^…[/]/, ''))) place = `…/${place.replace(/^…[/]/, '').replace(/^[^/]*[/]/, '')}`;
+  const cut = (p, fits) => { while (!fits(p) && /[/]/.test(p.replace(/^…[/]/, ''))) p = `…/${p.replace(/^…[/]/, '').replace(/^[^/]*[/]/, '')}`; return p; };
+  const place = cut(D.file, (p) => p.length <= room);
   function credit(t) {
     const w = say(D.version ? `${D.name} ${D.version}` : D.name, 20, 86, { px: 17, fill: C.text });
-    say(`${D.license} license`, 20 + w + 12, 86, { px: 15, fill: C.soft, small: true });
+    g.font = font(15);
+    const terms = D.license ? `${D.license} license` : `license: see ${cut(D.licenseFile, (p) => 20 + w + 12 + g.measureText(`license: see ${p}`).width <= W - 20)}`;
+    say(terms, 20 + w + 12, 86, { px: 15, fill: C.soft, small: true });
     say(`${place}:${lineList} @ ${D.commit.slice(0, 7)}`, 20, 107, { px: 14, fam: MONO, fill: C.soft, small: true });
     box(20, 116, W - 40, 3, 1.5, { fill: C.line }); box(20, 116, (W - 40) * clamp(t / DUR), 3, 1.5, { fill: C.gold });
   }
