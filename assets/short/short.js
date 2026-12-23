@@ -119,6 +119,19 @@
       const said = words.map((w) => (w.say ? cue(b0 + 2, w.say) - 0.08 : 0));
       words.forEach((w, k) => { if (!w.say) said[k] = (k ? said[k - 1] : cue(b0 + 2, 'like') - 0.5) + 0.35; });
       const entryY = (k) => 240 + k * 76;
+      // "the order makes no difference": the characters go through orders that were really tried, then slide into theirs
+      const settle = cue(b0 + 2, 'arranged') - 0.15, hops = Math.max(1, Math.round((settle - 0.1 - B[2]) / 0.5)), step = (settle - B[2]) / hops;
+      const slotIn = Array.from({ length: hops }, (_, h) => [...str].map((ch) => act.orders[h].indexOf(ch)));
+      const place = (i, t) => {
+        const own = rows[i];
+        if (t <= B[2] || t >= settle + 1.2) return own;
+        const h = Math.min(hops, Math.floor((t - B[2]) / step)), a = h ? rows[slotIn[h - 1][i]] : own;
+        const b = h < hops ? rows[slotIn[h][i]] : own, k = h < hops ? ramp(t, B[2] + h * step, step * 0.86) : ramp(t, settle + own.c * 0.018, 0.75);
+        return { r: lerp(a.r, b.r, k), c: lerp(a.c, b.c, k), moving: k > 0 && k < 1 };
+      };
+      // once a word is on screen it takes its turn, one after another, for as long as the voice stays with them
+      const turn = (t, from, to, k, each) => { const at = (t - from) / each; return t < from || t > to || Math.floor(at) % words.length !== k ? 0 : Math.sin(Math.PI * (at % 1)); };
+      const landedAll = B[3] + 1.7 + (words.length - 1) * 0.22, pointed = B[4] + 0.6 + (words.length - 1) * 0.17;
       return (t) => {
         const small = ramp(t, B[1] - 0.1, 0.6), list = ramp(t, B[3] - 0.15, 0.7), point = (k) => ramp(t, B[4] + 0.15 + k * 0.17, 0.45);
         const quiet = ramp(t, B[1], 0.4), again = ramp(t, B[2], 0.3);
@@ -140,10 +153,11 @@
         });
         // the string itself
         for (let i = 0; i < str.length; i++) {
-          const { r, c } = rows[i], k = wordAt(i);
+          const { r, c } = rows[i], k = wordAt(i), now = place(i, t);
           const hookOn = k >= 0 ? ramp(t, sweep(r, c), 0.28) * (1 - quiet) : 0, sayOn = k >= 0 ? ramp(t, said[k] + (i - words[k].i) * 0.015, 0.2) * again : 0;
           const on = Math.max(hookOn, sayOn), glint = flash(t, sweep(r, c), 0.08, 0.02, 0.35);
-          let x = 20 + c * CW, y = lerp(238 + r * 88, 386 + r * 46, small), px = PX, a = 1;
+          let x = 20 + now.c * CW, y = lerp(238 + now.r * 88, 386 + now.r * 46, small), px = PX, a = 1;
+          if (k >= 0) y -= 13 * turn(t, 1.62, B[1] - 0.05, k, 0.37);
           y -= (hookOn * 8 + flash(t, k >= 0 ? said[k] : -9, 0.15, 0.1, 0.35) * 7) * (1 - list);
           const hit = t >= B[1] && t < B[2] ? Math.max(0, ...picks.map((p, n) => (p === i ? flash(t, pickAt(n), 0.06, 0.06, 0.3) : 0))) : 0;
           if (list > 0) {
@@ -153,8 +167,9 @@
               x = lerp(lerp(x, 22 + j * 15, list), 30, fold); y = lerp(y, entryY(k), list); px = lerp(PX, 25, list); a = 1 - fold;
             }
           }
-          const base = t < B[1] ? C.soft : k < 0 && t > B[2] ? C.dim : C.text;
-          say(str[i], x, y, { px, fam: MONO, wt: on > 0.5 || hit > 0.3 ? 700 : 400, fill: hit > 0.3 ? C.sky : on > 0.5 || (list > 0 && k >= 0) ? hue(k) : glint > 0.4 ? '#fff' : base, a, passing: list > 0 && list < 1 || a < 1 });
+          const base = t < B[1] ? C.soft : k < 0 && t > settle + 1 ? C.dim : C.text;
+          if (hit > 0) box(x - 1, y - 32, CW + 2, 42, 6, { fill: C.sky, a: hit });
+          say(str[i], x, y, { px, fam: MONO, wt: on > 0.5 || hit > 0.3 ? 700 : 400, fill: hit > 0.3 ? C.ink : on > 0.5 || (list > 0 && k >= 0) ? hue(k) : glint > 0.4 ? '#fff' : base, a, passing: now.moving || list > 0 && list < 1 || a < 1 });
         }
         if (list <= 0) return;
         // brotli's dictionary: three real entries around each word, rolling to it
@@ -164,9 +179,16 @@
         say(act.dictionary, LX, 162, { px: 19, a: list });
         const nw = say(`${num(act.entries)} entries`, LX, 183, { px: 16, fill: C.soft, a: list, small: true });
         say('in your browser', LX + nw + 10, 183, { px: 16, fill: C.sky, a: list * mine, small: true });
+        // your browser has the copy: the light goes down the whole dictionary
+        const own = cue(b0 + 3, 'browser') - 0.1, down = clamp((t - own) / 1.1);
+        if (down > 0 && down < 1) { g.save(); g.beginPath(); g.roundRect(LX - 14, 136, W - LX - 2, 456, 16); g.clip(); box(LX - 14, lerp(60, 600, down), W - LX - 2, 90, 0, { fill: C.sky, a: 0.22 }); g.restore(); }
         words.forEach((w, k) => {
           const near = act.near[w.entry], to = near.around.indexOf(w.entry), y = entryY(k);
           const roll = lerp(near.around.length - 1, to, ramp(t, B[3] + 0.2 + k * 0.22, 1.5, out)), landed = ramp(t, B[3] + 1.4 + k * 0.22, 0.3), hot = point(k);
+          // the word and its entry, matched: both light together, word after word, and later the entry its arrow reaches
+          const match = turn(t, landedAll, B[4], k, 0.5), reached = turn(t, pointed, Infinity, k, 0.42);
+          if (match > 0) box(16, y - 26, w.text.length * 15 + 12, 37, 8, { stroke: hue(k), a: match, lw: 2.5 });
+          if (match + reached > 0) box(LX - 8, y - 21, w.entry.length * 11.4 + 14, 29, 7, { fill: hue(k), a: 0.42 * Math.max(match, reached) });
           g.save(); g.beginPath(); g.rect(LX - 12, y - 45, W - LX - 6, 74); g.clip();
           near.around.forEach((e, j) => {
             const yy = y + (j - roll) * 24, me = j === to;
@@ -193,6 +215,9 @@
       const B = T.beats.slice(b0, b0 + 3).map((b) => b.start), PX = 21, CW = PX * 0.6, X0 = 20, SCALE = 424 / act.others;
       const two = (s, y, o) => { say(s.slice(0, 32), X0, y, { px: PX, fam: MONO, code: true, ...o }); say(s.slice(32), X0, y + 28, { px: PX, fam: MONO, code: true, ...o }); };
       const src = D.code.flat().find((l) => l.n === act.line).text, str = /(['"`])(.+)\1/.exec(src)[2];
+      // every random order that was tried, one mark each, by the size it came to
+      const tally = Object.entries(act.sizes).map(([size, n]) => [Number(size), n]).sort((x, y) => x[0] - y[0]).flatMap(([size, n]) => Array(n).fill(size));
+      const spans = act.words.map((w) => ({ i: str.indexOf(w), n: w.length }));
       return (t) => {
         const a = ramp(t, B[0] - 0.1, 0.4), grow = ramp(t, cue(b0, 'nearly') - 0.2, 1.1), tried = ramp(t, B[0] + 0.1, cue(b0, 'nearly') - B[0], (k) => k);
         const mid = 96 * (1 - ramp(t, B[1] - 0.35, 0.55)), n = act.tried * tried, theirs = ramp(t, B[1] - 0.15, 0.4), g2 = ramp(t, B[1] + 0.1, 0.7), saved = ramp(t, cue(b0 + 2, 'twenty') - 0.15, 0.45);
@@ -203,8 +228,20 @@
         // a bar's number is never seen part way: it comes up whole, as the bar arrives
         if (grow > 0.8) say(`${num(act.others)} bytes`, X0 + act.others * SCALE * grow - 12, 293 + mid, { px: 38, fam: BIG, fill: C.ink, a: a * clamp((grow - 0.8) * 5), align: 'right' });
         say(`${act.same} of the ${num(act.tried)} came to exactly ${act.others}`, X0, 338 + mid, { px: 17, fill: C.soft, a: ramp(t, cue(b0, 'nearly') + 0.9, 0.4) });
+        const marked = clamp((t - cue(b0, 'nearly') - 0.7) / (B[1] - 0.35 - cue(b0, 'nearly') - 0.7)) * tally.length, gone = 1 - ramp(t, B[1] - 0.35, 0.25);
+        if (gone > 0) for (let i = 0; i < Math.floor(marked); i++) box(X0 + (i % 50) * 8.5, 458 + Math.floor(i / 50) * 7, 6.5, 5, 1, { fill: tally[i] === act.others ? C.rose : C.sky, a: gone * a });
         if (theirs <= 0) return;
         const dy = (1 - theirs) * 26;
+        // the words in their order take turns: as the size is said, and again on "spelling"
+        spans.forEach((w, k) => {
+          const from = t < B[2] ? cue(b0 + 1, 'one') - 0.1 : cue(b0 + 2, 'basically') + 0.1, at = (t - from) / 0.36;
+          if (at < 0 || Math.floor(at) % spans.length !== k) return;
+          for (let i = w.i; i < w.i + w.n;) {                        // a word can run over the end of a row
+            const n = Math.min(w.i + w.n - i, 32 - (i % 32));
+            box(X0 + (i % 32) * CW - 2, 417 + (i > 31 ? 28 : 0), n * CW + 4, 26, 5, { fill: k % 2 ? C.gold : C.coral, a: 0.5 * Math.sin(Math.PI * (at % 1)) });
+            i += n;
+          }
+        });
         say('their order', X0, 400 + dy, { px: 25, fam: BIG, a: theirs });
         // their order, the words in it lit
         for (let i = 0; i < str.length; i++) {
@@ -215,11 +252,219 @@
         box(X0, 486, w2, 58, 8, { fill: C.gold, a: theirs });
         if (g2 > 0.8) say(`${num(act.theirs)} bytes`, X0 + w2 - 12, 527, { px: 38, fam: BIG, fill: C.ink, a: theirs * clamp((g2 - 0.8) * 5), align: 'right' });
         if (saved > 0) {
-          const gx = X0 + act.theirs * SCALE, gw = (act.others - act.theirs) * SCALE, beat = 0.5 + 0.5 * Math.sin((t - B[2]) * 5);
-          box(gx + 3, 487, (gw - 4) * saved, 56, 8, { stroke: C.sky, a: 0.6 + 0.4 * beat, lw: 2.5, dash: [6, 5] });
+          // the bytes saved, one block each, dropping into the gap
+          const n = act.others - act.theirs, gx = X0 + act.theirs * SCALE + 4, cols = 5, per = (n * SCALE - 4) / cols, high = 58 / Math.ceil(n / cols), last = T.beats[b0 + 2].end - 0.45;
+          for (let i = 0; i < n; i++) {
+            const k = ramp(t, lerp(cue(b0 + 2, 'twenty') - 0.1, last, i / n), 0.22, out);
+            box(gx + (i % cols) * per, 486 + Math.floor(i / cols) * high - (1 - k) * 30, per - 2, high - 2, 2.5, { fill: C.sky, a: k });
+          }
           say(`${act.others - act.theirs} bytes saved`, X0 + 424, 578, { px: 27, fam: BIG, fill: C.sky, a: saved, align: 'right' });
         }
         say(act.measured, X0, 606, { px: 14, fill: C.soft, a: theirs, small: true });
+      };
+    },
+
+    /**
+     * A counter that goes up by chance, from a real run: hits against one byte, the roll each hit makes, the run as a
+     * curve, and keys told apart by their counters. Six beats. Only values the run took are ever shown.
+     */
+    'lucky-counter'(act, b0) {
+      const B = T.beats.slice(b0, b0 + 7).map((b) => b.start), steps = act.steps, full = act.fullAt, L = 20, WIDE = 424;
+      const after = (hit) => { let c = act.start; for (const [h, v] of steps) { if (h > hit) break; c = v; } return c; };
+      const odds = (c) => 1 / (Math.max(0, c - act.start) * act.factor + 1);
+      const lines = act.lines;
+      const byte = (y, c, a, hot) => { for (let i = 0; i < 8; i++) {
+        const on = (c >> (7 - i)) & 1, x = L + i * 54;
+        box(x, y, 48, 58, 8, { fill: on ? C.gold : C.card, stroke: on ? C.gold : C.line, a });
+        say(on ? '1' : '0', x + 24, y + 41, { px: 32, fam: MONO, wt: 700, fill: on ? C.ink : C.dim, a, align: 'center' });
+      } if (hot > 0) box(L - 5, y - 5, 436, 68, 12, { stroke: C.coral, a: hot, lw: 3 }); };
+      // beat 3 plays the run's first rolls one at a time, up to the first lucky one; beat 4 goes on through the rest, faster
+      const lucky = act.rolls.findIndex((r, i) => i > 0 && r[1] > act.rolls[i - 1][1]), t3 = B[2] + 0.35, t4 = cue(b0 + 2, 'low') - 0.1;
+      const rollAt = (i) => (i <= lucky ? lerp(t3, t4, i / lucky) : lerp(B[3] + 0.1, B[4] - 0.7, (i - lucky) / (act.rolls.length - lucky)));
+      return (t) => {
+        const codeA = Math.min(ramp(t, B[2] - 0.15, 0.4), 1 - ramp(t, B[4] - 0.2, 0.35));
+        // ---- beats 1 and 2: every hit of the run against the byte
+        const open = 1 - ramp(t, B[2] - 0.25, 0.25);
+        if (open > 0) {
+          const hit = Math.round(t < B[1] ? full * clamp((t + 0.25) / (B[1] - 0.1)) : lerp(full, act.hits, clamp((t - B[1] + 0.1) / (B[2] - B[1])))), c = after(hit);
+          say('hits', L, 190, { px: 28, fam: BIG, fill: C.soft, a: open });
+          say(num(hit), L, 272, { px: 84, fam: BIG, a: open });
+          say('one byte', L, 356, { px: 28, fam: BIG, fill: C.soft, a: open });
+          const pin = c === 255 ? 0.5 + 0.5 * Math.sin((t - B[1]) * 7) : 0;
+          byte(376, c, open, pin);
+          say(`= ${c}`, L, 528, { px: 70, fam: BIG, fill: C.gold, a: open });
+          box(L, 556, WIDE, 34, 8, { fill: C.card, stroke: C.line, a: open }); box(L, 556, WIDE * c / 255, 34, 8, { fill: C.gold, a: open });
+          say(c === 255 ? 'full' : '', L + WIDE - 12, 580, { px: 20, fill: C.ink, a: open, align: 'right' });
+        }
+        // ---- beats 3 and 4: the code, and the rolls it makes
+        const chance = cue(b0 + 3, 'smaller') - 0.1;
+        if (codeA > 0) {
+          codeCard(132, codeA, (line) => (line === lines.roll && t >= B[2] && t < cue(b0 + 2, 'only') ? C.sky : line === lines.up && t >= cue(b0 + 2, 'only') && t < B[3] ? C.gold : line === lines.chance && t >= B[3] ? C.coral : null));
+          let i = -1; while (i + 1 < act.rolls.length && rollAt(i + 1) <= t) i++;
+          const y = 132 + CARD_H, now = act.rolls[Math.max(0, i)], was = i > 0 ? act.rolls[i - 1][1] : act.start, up = i >= 0 && now[1] > was;
+          const c = i < 0 ? act.start : now[1], since = i < 0 ? 0 : t - rollAt(i);
+          say('hit', L, y + 42, { px: 24, fam: BIG, fill: C.soft, a: codeA }); say(String(i < 0 ? 1 : now[0]), L + 46, y + 42, { px: 34, fam: BIG, a: codeA });
+          say('counter', L + 178, y + 42, { px: 24, fam: BIG, fill: C.soft, a: codeA });
+          say(String(c), L + 290, y + 42 - (up ? Math.sin(Math.PI * clamp(since / 0.35)) * 12 : 0), { px: 34, fam: BIG, fill: C.gold, a: codeA });
+          // the roll: it lands somewhere from 0 to 1, and only the gold part, as wide as the odds, counts
+          const p = odds(was), ry = y + 62, tall = 62;
+          box(L, ry, WIDE, tall, 10, { fill: C.card, stroke: C.line, a: codeA });
+          box(L, ry, Math.max(3, WIDE * p), tall, Math.min(10, WIDE * p / 2), { fill: C.gold, a: codeA * (up ? 1 : 0.75) });
+          for (let j = Math.max(0, i - 5); j <= i; j++) {
+            const r = act.rolls[j][2], age = (i - j) + clamp(since / 0.3), won = act.rolls[j][1] > (j ? act.rolls[j - 1][1] : act.start), drop = j === i ? out(clamp(since / 0.16)) : 1;
+            const x = clamp(L + WIDE * r, L + 13, L + WIDE - 13);
+            g.globalAlpha = codeA * clamp(1.05 - age * 0.2); g.fillStyle = won ? C.coral : C.sky; g.beginPath(); g.arc(x, ry + tall / 2 - (1 - drop) * 40, j === i ? 13 : 10, 0, 7); g.fill(); g.globalAlpha = 1;
+          }
+          const later = t < chance ? 0 : 1;
+          if (!later) say(`the gold part is the chance of going up: 1 in ${num(Math.round(1 / p))}`, L, ry + tall + 28, { px: 18, fill: C.soft, a: codeA });
+          else act.climb.forEach(([v, n], k) => {
+            const a = ramp(t, chance + k * 0.45, 0.35), x = L + k * 143;
+            box(x, ry + tall + 14, 135, 62, 10, { fill: C.card, stroke: C.coral, a: a * codeA, lw: 2 });
+            say(`at ${v}`, x + 12, ry + tall + 38, { px: 18, fill: C.soft, a: a * codeA });
+            say(`1 in ${num(n)}`, x + 12, ry + tall + 64, { px: 22, fam: BIG, fill: C.coral, a: a * codeA });
+          });
+        }
+        // ---- beat 5: the whole run, drawn hit by hit
+        const curve = Math.min(ramp(t, B[4] - 0.05, 0.35), 1 - ramp(t, B[5] - 0.25, 0.25));
+        if (curve > 0) {
+          const X = 32, Y = 520, tall = 300, max = full * 1.04, px = (h) => X + (WIDE + 40) * h / max, py = (c) => Y - tall * c / 255;
+          // it reaches a hundred thousand hits as the voice says it, and fills up as the voice says so
+          const mark = act.mark[0], tm = cue(b0 + 4, 'hundred') + 0.2, tf = cue(b0 + 4, 'full') + 0.2;
+          const hit = Math.round(t < tm ? mark * clamp((t - B[4]) / (tm - B[4])) : t < tf ? lerp(mark, full, (t - tm) / (tf - tm)) : full), c = after(hit);
+          say('one byte', X, 160, { px: 22, fam: BIG, fill: C.soft, a: curve }); say(`= ${c}`, X + 98, 160, { px: 34, fam: BIG, fill: C.gold, a: curve });
+          say(`${num(hit)} hits`, 508, 160, { px: 26, fam: BIG, a: curve, align: 'right' });
+          box(X, py(255), WIDE + 58, 2, 1, { fill: C.dim, a: curve }); say('255', X + 6, py(255) + 24, { px: 18, fam: MONO, fill: C.soft, a: curve });
+          box(X, Y, WIDE + 58, 2, 1, { fill: C.dim, a: curve });
+          g.save(); g.globalAlpha = curve; g.beginPath(); g.moveTo(px(0), Y);
+          let last = act.start; for (const [h, v] of steps) { if (h > hit) break; g.lineTo(px(h), py(last)); g.lineTo(px(h), py(v)); last = v; }
+          g.lineTo(px(hit), py(last)); g.strokeStyle = C.gold; g.lineWidth = 5; g.lineJoin = 'round'; g.stroke();
+          g.lineTo(px(hit), Y); g.lineTo(px(0), Y); g.fillStyle = C.gold; g.globalAlpha = curve * 0.22; g.fill(); g.restore();
+          g.globalAlpha = curve; g.fillStyle = '#fff'; g.beginPath(); g.arc(px(hit), py(c), 8 + 2 * Math.sin(t * 9), 0, 7); g.fill(); g.globalAlpha = 1;
+          const m = ramp(t, tm, 0.3) * curve, f = ramp(t, tf, 0.3) * curve;
+          box(px(mark) - 1, py(act.mark[1]), 2, Y - py(act.mark[1]), 1, { fill: C.sky, a: m }); say(String(act.mark[1]), px(mark) + 10, py(act.mark[1]) + 34, { px: 34, fam: BIG, fill: C.sky, a: m });
+          say(`${num(mark)} hits`, px(mark) + 10, py(act.mark[1]) + 58, { px: 18, fill: C.soft, a: m });
+          // full: the light runs along the top
+          if (t > tf) box(X, py(255) - 6, (WIDE + 58) * ((t - tf) * 0.8 % 1), 14, 5, { fill: C.coral, a: f * 0.9 });
+          say(act.note, X, 556, { px: 17, fill: C.soft, a: curve }); say(act.leftOut, X, 580, { px: 17, fill: C.soft, a: curve });
+        }
+        // ---- beat 6: what it's for: keys with more hits have higher counters, and the lowest goes first
+        const keys = ramp(t, B[5] - 0.05, 0.35);
+        if (keys > 0) {
+          const drop = cue(b0 + 5, 'throw') - 0.1, scan = cue(b0 + 5, 'uses') - 0.1;
+          say(act.each, L, 160, { px: 19, fill: C.soft, a: keys });
+          act.keys.forEach(([hits, c], k) => {
+            const y = 184 + k * 82, grow = ramp(t, B[5] + 0.1 + k * 0.3, 0.8), low = k === act.keys.length - 1, go = low ? ramp(t, drop, 0.8) : 0;
+            const looked = t > scan && t < drop ? Math.max(0, 1 - Math.abs((t - scan) / 0.38 % act.keys.length - k - 0.5) * 2) : 0, dx = -go * 560;
+            box(L + dx, y, WIDE, 70, 12, { fill: low && t > drop ? '#3a1a26' : C.card, stroke: low && t > drop ? C.rose : looked > 0 ? C.sky : C.line, a: keys, lw: looked > 0 ? 3 : 1.5 });
+            box(L + dx, y, WIDE, 70, 12, { fill: C.sky, a: looked * 0.25 });
+            say(`${num(hits)} hits`, L + 14 + dx, y + 28, { px: 22, fam: BIG, a: keys, passing: go > 0 });
+            box(L + 14 + dx, y + 42, Math.max(6, 300 * c / 255 * grow), 16, 5, { fill: low && t > drop ? C.rose : C.gold, a: keys });
+            if (grow > 0.8) say(String(c), L + WIDE - 14 + dx, y + 48, { px: 38, fam: BIG, fill: low && t > drop ? C.rose : C.gold, a: keys * clamp((grow - 0.8) * 5), align: 'right', passing: go > 0 });
+          });
+          say('dropped first', L, 184 + 3 * 82 + 44, { px: 26, fam: BIG, fill: C.rose, a: ramp(t, drop + 0.55, 0.35) });
+          say(act.when, L, 560, { px: 17, fill: C.soft, a: keys });
+          say(act.leftOut, L, 584, { px: 17, fill: C.soft, a: keys });
+        }
+      };
+    },
+
+    /**
+     * A long job cut into slices, from measured runs: each slice is [from, to, pieces] in ms. The slices going by, the
+     * job in one go, the clock check, the whole job in slices, a click's wait both ways, and a piece that runs long. Six beats.
+     */
+    'time-slices'(act, b0) {
+      const B = T.beats.slice(b0, b0 + 7).map((b) => b.start), L = 20, WIDE = 424, one = act.one[0][1], job = act.sliced[act.sliced.length - 1][1];
+      const ms = (x) => `${x.toFixed(1)} ms`;
+      const click = (x, y, a, down = 0) => {                           // a pointer, and the ring of its press
+        g.save(); g.globalAlpha = clamp(a); g.translate(x, y); g.scale(1.5, 1.5); g.beginPath();
+        [[0, 0], [0, 17], [4, 13.2], [7, 19.6], [9.8, 18.3], [6.9, 12.2], [12.4, 12]].forEach(([u, v], i) => (i ? g.lineTo(u, v) : g.moveTo(u, v)));
+        g.closePath(); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = C.ink; g.lineWidth = 1.2; g.stroke(); g.restore();
+        if (down > 0 && down < 1) { g.globalAlpha = clamp(a) * (1 - down); g.strokeStyle = C.sky; g.lineWidth = 4; g.beginPath(); g.arc(x, y, 8 + down * 34, 0, 7); g.stroke(); g.globalAlpha = 1; }
+      };
+      const shown = act.sliced.slice(4, 4 + 14), longAt = act.long.reduce((m, r, i) => (r[1] - r[0] > act.long[m][1] - act.long[m][0] ? i : m), 0), nearLong = act.long.slice(longAt - 2, longAt + 3);
+      return (t) => {
+        // ---- beat 1: slices of the run going by, each with the time it took; between two, the browser's turn
+        const a1 = 1 - ramp(t, B[1] - 0.25, 0.25);
+        if (a1 > 0) {
+          const each = 0.62, at = (t + 0.5) / each, step = 218;
+          say('React', L, 188, { px: 40, fam: BIG, fill: C.coral, a: a1 }); say('your browser', L, 520, { px: 40, fam: BIG, fill: C.sky, a: a1 });
+          shown.forEach((r, i) => {
+            const x = 150 + (i - at) * step, turn = clamp(1 - Math.abs(at - 0.35 - i) * 3);
+            box(x, 214, 176, 118, 14, { fill: C.coral, a: a1 });
+            if (x > 10 && x + 176 < W - 10) say(ms(r[1] - r[0]), x + 88, 287, { px: 42, fam: BIG, fill: C.ink, a: a1, align: 'center' });
+            box(x + 182, 350, 30, 118, 8, { fill: C.sky, a: a1 * (0.55 + 0.45 * turn) });
+            box(x + 176, 331, 42, 3, 1.5, { fill: C.dim, a: a1 });
+          });
+          say(act.gapNote, L, 580, { px: 17, fill: C.soft, a: a1 });
+        }
+        // ---- beat 2: the same job in one go; the click lands, and waits for the end of it
+        const a2 = Math.min(ramp(t, B[1] - 0.05, 0.3), 1 - ramp(t, B[2] - 0.25, 0.25));
+        if (a2 > 0) {
+          const from = B[1] + 0.2, to = B[2] - 0.55, k = clamp((t - from) / (to - from)), pressed = 1 - act.wait.one / one, tp = lerp(from, to, pressed);
+          say('one long job', L, 190, { px: 34, fam: BIG, a: a2 });
+          box(L, 220, WIDE + 76, 130, 14, { fill: C.card, stroke: C.line, a: a2 }); box(L, 220, (WIDE + 76) * k, 130, 14, { fill: C.coral, a: a2 });
+          if (k === 1) say(`${Math.round(one)} ms`, L + 484, 302, { px: 46, fam: BIG, fill: C.ink, a: a2 * ramp(t, to, 0.2), align: 'right' });
+          const x = L + (WIDE + 76) * pressed, w = Math.max(0, (WIDE + 76) * k - (x - L));
+          if (t > tp) box(x, 376, w, 56, 10, { fill: C.sky, a: a2 * 0.9 });
+          click(x, lerp(520, 372, ramp(t, tp - 0.5, 0.5)), a2 * ramp(t, tp - 0.5, 0.2), (t - tp) / 0.6);
+          say('your click, waiting', L, 480, { px: 27, fam: BIG, fill: C.sky, a: a2 * ramp(t, tp + 0.1, 0.3) });
+        }
+        // ---- beat 3: the check, on a real slice: pieces pile up, and past the limit it stops
+        const a3 = Math.min(ramp(t, B[2] - 0.1, 0.35), 1 - ramp(t, B[3] - 0.25, 0.25));
+        if (a3 > 0) {
+          const ask = cue(b0 + 2, 'checks') - 0.1, stop = cue(b0 + 2, 'stops') - 0.1, y = 132 + CARD_H;
+          codeCard(132, a3, (line) => (act.lines.ask.includes(line) && t > ask && t < stop ? C.sky : act.lines.stop.includes(line) && t >= stop ? C.coral : null));
+          const each = 1.5, n = Math.floor((t - B[2] + 0.1) / each), r = act.sliced[5 + Math.max(0, n)], long = r[1] - r[0], k = clamp(((t - B[2] + 0.1) / each - n) / 0.72), full = 7, px = (v) => L + WIDE * v / full;
+          const done = Math.floor(k * r[2] + 1e-6), over = k === 1;
+          say('this slice', L, y + 38, { px: 24, fam: BIG, a: a3 }); if (over) say(`${ms(long)}, so it stops`, L + WIDE, y + 38, { px: 24, fam: BIG, fill: C.coral, a: a3, align: 'right' });
+          box(L, y + 54, WIDE, 74, 10, { fill: C.card, stroke: C.line, a: a3 });
+          for (let i = 0; i < done; i++) box(px(long * i / r[2]) + 1.5, y + 58, WIDE * long / r[2] / full - 3, 66, 4, { fill: over ? C.coral : i === done - 1 ? '#fff' : C.gold, a: a3 });
+          box(px(act.limit) - 1.5, y + 46, 3, 92, 1.5, { fill: C.sky, a: a3 });
+          say(`${act.limit} ms`, px(act.limit), y + 160, { px: 22, fam: BIG, fill: C.sky, a: a3, align: 'center' });
+          say(act.limitNote, L, y + 186, { px: 17, fill: C.soft, a: a3 });
+        }
+        // ---- beat 4: the whole job, slice by slice
+        const a4 = Math.min(ramp(t, B[3] - 0.05, 0.3), 1 - ramp(t, B[4] - 0.25, 0.25));
+        if (a4 > 0) {
+          const rowsN = 5, per = Math.ceil(job / rowsN / 10) * 10, k = clamp((t - B[3] - 0.1) / (B[4] - B[3] - 0.75)), now = job * k;
+          say('the same job, in slices', L, 176, { px: 31, fam: BIG, a: a4 });
+          act.sliced.forEach(([p, q], i) => {
+            if (p > now) return;
+            const row = Math.min(rowsN - 1, Math.floor(p / per)), x = L + (WIDE + 76) * (p - row * per) / per, w = (WIDE + 76) * (Math.min(q, now) - p) / per;
+            box(x, 200 + row * 55, Math.min(w - 5, W - 20 - x), 46, 6, { fill: i === act.sliced.length - 1 || q > now ? '#fff' : C.coral, a: a4 });
+          });
+          const c = act.sliced.filter(([, q]) => q <= now).length;
+          say(`${c} ${c === 1 ? 'slice' : 'slices'}`, L, 552, { px: 54, fam: BIG, fill: C.gold, a: a4 });
+        }
+        // ---- beat 5: a real click in the middle, both ways: how long it waited
+        const a5 = Math.min(ramp(t, B[4] - 0.05, 0.3), 1 - ramp(t, B[5] - 0.25, 0.25));
+        if (a5 > 0) {
+          const t1 = cue(b0 + 4, 'waited') - 0.1, t2 = cue(b0 + 4, 'instead') - 1.1, full = act.wait.one, w = (WIDE + 60) * act.wait.sliced / full;
+          say('a click in the middle waited', L, 176, { px: 27, fam: BIG, a: a5 });
+          say('in slices', L, 232, { px: 24, fill: C.soft, a: a5 }); say('in one go', L, 374, { px: 24, fill: C.soft, a: a5 });
+          const g1 = ramp(t, t1, 0.5), g2 = clamp((t - t2) / Math.max(0.6, B[5] - 0.5 - t2));
+          box(L, 248, WIDE + 60, 84, 12, { stroke: C.line, fill: C.card, a: a5 }); box(L, 248, Math.max(5, w) * g1, 84, 3, { fill: C.gold, a: a5 });
+          say(ms(act.wait.sliced), L + 26, 306, { px: 48, fam: BIG, fill: C.gold, a: a5 * g1 });
+          box(L, 390, WIDE + 60, 84, 12, { stroke: C.line, fill: C.card, a: a5 }); box(L, 390, (WIDE + 60) * g2, 84, 12, { fill: C.rose, a: a5 });
+          say(ms(act.wait.one), L + 26, 448, { px: 48, fam: BIG, fill: g2 > 0.55 ? C.ink : C.rose, a: a5 * ramp(t, t2 + 0.1, 0.3) });
+          click(L + 380, 526 - 24 * Math.abs(Math.sin((t - B[4]) * 3)), t < t1 ? a5 : a5 * 0.9, ((t - B[4]) * 0.95) % 1);
+          say(act.waitNote, L, 560, { px: 17, fill: C.soft, a: a5 });
+        }
+        // ---- beat 6: the slice with a long piece in it: the check only comes between pieces
+        const a6 = ramp(t, B[5] - 0.05, 0.3);
+        if (a6 > 0) {
+          const p0 = nearLong[0][0], span = nearLong[nearLong.length - 1][1] - p0, k = clamp((t - B[5] - 0.2) / (T.beats[b0 + 5].end - B[5] - 0.4)), now = span * k, px = (v) => L + (WIDE + 76) * (v - p0) / span, big = nearLong[2];
+          say('one piece that takes', L, 180, { px: 31, fam: BIG, a: a6 }); say(`${act.piece} ms`, L, 226, { px: 42, fam: BIG, fill: C.rose, a: a6 });
+          box(L, 262, WIDE + 76, 120, 12, { fill: C.card, stroke: C.line, a: a6 });
+          nearLong.forEach((r) => { if (r[0] - p0 < now) box(px(r[0]) + 1.5, 266, (WIDE + 76) * (Math.min(r[1] - p0, now) - (r[0] - p0)) / span - 3, 112, 6, { fill: r === big ? C.rose : C.coral, a: a6 }); });
+          const lim = big[0] + act.limit, passed = now > lim - p0;
+          if (passed) {
+            box(px(lim) - 1.5, 250, 3, 160, 1.5, { fill: C.sky, a: a6 }); say(`${act.limit} ms is up here`, px(lim), 436, { px: 24, fam: BIG, fill: C.sky, a: a6 });
+          }
+          if (now >= big[1] - p0) say(ms(big[1] - big[0]), (px(big[0]) + px(big[1])) / 2, 338, { px: 46, fam: BIG, fill: C.ink, a: a6, align: 'center' });
+          say('and the next check is here', px(big[1]) - 6, 492, { px: 24, fam: BIG, fill: C.rose, a: now >= big[1] - p0 ? a6 : 0, align: 'right' });
+          if (now >= big[1] - p0) box(px(big[1]) - 1.5, 250, 3, 218, 1.5, { fill: C.rose, a: a6 });
+        }
       };
     },
 
