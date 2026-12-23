@@ -83,6 +83,8 @@ def _start():
     RETURNS = frozenset(opmap[n] for n in ("RETURN_VALUE", "RETURN_CONST") if n in opmap)
     YIELDS = frozenset(opmap[n] for n in ("YIELD_VALUE", "YIELD_FROM", "SEND", "RETURN_GENERATOR") if n in opmap)
     # Before 3.11 a frame that waits in `yield from` or `await` stands one instruction before it.
+    # 3.13 has already moved on to the RESUME after a yield when it reports that the frame was left
+    RESUMES = opmap["RESUME"] if sys.version_info[:2] == (3, 13) else -2
     WAITS = opmap.get("YIELD_FROM", -1) if sys.version_info < (3, 11) else -1
     GENERATOR, ASYNC = 0x20, 0x80 | 0x200
     WAITS_BYTE = bytes((WAITS,)) if WAITS >= 0 else b""
@@ -333,6 +335,8 @@ def _start():
             elif event == "return":
                 code, at = self.func.bytes, frame.f_lasti
                 op = code[at] if at >= 0 else -1
+                if op == RESUMES and at >= 2:
+                    op = code[at - 2]
                 if WAITS >= 0 and self.exc is None and code[at + 2:at + 3] == WAITS_BYTE:
                     pass
                 elif op in RETURNS:
