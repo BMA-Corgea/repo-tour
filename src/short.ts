@@ -206,7 +206,7 @@ export interface VoicedShort { dir: string; timings: ShortTimings; reused: boole
 
 /** The voice, by the kit's narrate, in `<out>/voice/`. The same script is not voiced twice. */
 export async function voiceShort(short: PreparedShort, out: string, narrate: string): Promise<VoicedShort> {
-  const dir = path.join(out, 'voice'), scriptFile = path.join(out, 'script.json'), text = `${JSON.stringify(short.script, null, 1)}\n`;
+  const dir = path.join(out, 'voice'), scriptFile = path.join(out, 'script.json'), text = JSON.stringify(short.script, null, 1) + '\n';
   const read = (): ShortTimings => JSON.parse(fs.readFileSync(path.join(dir, 'timings.json'), 'utf8')) as ShortTimings;
   const madeFrom = path.join(dir, 'made-from.json');
   if (fs.existsSync(madeFrom) && fs.readFileSync(madeFrom, 'utf8') === text) return { dir, timings: read(), reused: true };
