@@ -148,6 +148,8 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
 - Values are shown for plain built-in types only, and cut short.
 - Lambdas, and generator expressions handed to other code, are counted but are never a stop. Their total
   can differ a little between Python versions, and once a run is past the number of calls kept.
+- When one function starts a generator expression and another function finishes it, the calls it makes there are
+  shown with the right caller but can have the wrong line number: a line of the function that started it.
 - A name your program makes while it runs, such as an exception class's or a compiled file's, counts as
   a name, so it can be on the page and is not hidden.
 - It follows one process. It does not follow C code, the inside of other packages, or other
