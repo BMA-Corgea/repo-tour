@@ -55,10 +55,11 @@
 
   // ---------------------------------------------------------------- the code card: the lines git gave
   const CODE = { px: 19, cw: 11.4, lh: 27, cols: 39, x: 66 };
-  const ROWS = D.code.flatMap((range, i) => [
+  /** the lines as rows of the card, wrapped; `level` drops the indent they all share */
+  const rowsOf = (code, level = false) => { const cut = level ? Math.min(...code.flat().filter((l) => l.text.trim()).map((l) => /^\s*/.exec(l.text)[0].length)) : 0; return code.flatMap((range, i) => [
     ...(i ? [{ gap: true }] : []),
-    ...range.flatMap(({ n, text }) => {
-      const rows = [];
+    ...range.flatMap(({ n, text: whole }) => {
+      const rows = [], text = whole.slice(cut), comment = /^\s*(\/\/|\/?\*|#)/.test(whole);
       for (let at = 0; at < text.length || !rows.length;) {
         let end = Math.min(text.length, at + CODE.cols);
         const space = text.lastIndexOf(' ', end);
@@ -66,29 +67,37 @@
           const mark = /^.*[^\w\s](?=\w)/.exec(text.slice(at, end + 1))?.[0].length ?? 0;
           if (space > at + CODE.cols / 2) end = space + 1; else if (mark > CODE.cols / 2) end = at + mark;
         }
-        rows.push({ n: rows.length ? null : n, line: n, at, text: text.slice(at, end) });
+        rows.push({ n: rows.length ? null : n, line: n, at: at + cut, comment, text: text.slice(at, end) });
         at = Math.max(end, at + 1);
       }
       return rows;
     }),
-  ]);
-  const CARD_H = ROWS.reduce((h, r) => h + (r.gap ? 16 : CODE.lh), 24);
-  /** `lit(line, column)`: a colour for that character, or null */
-  function codeCard(y, a, lit = () => null) {
+  ]); };
+  const heightOf = (rows) => rows.reduce((h, r) => h + (r.gap ? 16 : CODE.lh), 24);
+  const ROWS = rowsOf(D.code), CARD_H = heightOf(ROWS);
+  /**
+   * `lit(line, column)`: a colour for that character, or null. With `run`, a recorded call's code: `run.ran(line)` is how
+   * far that line has lit, 0 to 1, and a line at 0 is dim; `run.now` is the line the reader's place is on.
+   */
+  function codeCard(y, a, lit = () => null, rows = ROWS, run = null) {
     if (a <= 0.004) return;
-    box(16, y, W - 32, CARD_H, 14, { fill: C.card, stroke: C.line, a });
+    box(16, y, W - 32, heightOf(rows), 14, { fill: C.card, stroke: C.line, a });
     let ty = y + 12;
-    for (const r of ROWS) {
+    for (const r of rows) {
       if (r.gap) {                                                   // lines left out: a visible break
         for (let x = 30; x < W - 30; x += 12) box(x, ty + 7, 6, 2, 1, { fill: C.dim, a });
         ty += 16; continue;
       }
-      if (r.n !== null) say(String(r.n), 52, ty + 20, { px: 14, fam: MONO, fill: C.dim, a, align: 'right', small: true });
-      const comment = /^\s*(\/\/|\/?\*|#)/.test(D.code.flat().find((l) => l.n === r.line).text);
+      const on = run ? run.ran(r.line) : 1;
+      if (run && on > 0) {
+        box(18, ty, (W - 36) * on, CODE.lh, 0, { fill: '#2a2410', a }); box(18, ty, 4, CODE.lh, 0, { fill: C.gold, a: a * on });
+        if (run.now === r.line) box(18, ty, W - 36, CODE.lh, 0, { fill: C.gold, a: a * 0.16 });
+      }
+      if (r.n !== null) say(String(r.n), 52, ty + 20, { px: 14, fam: MONO, fill: run && on > 0.5 ? C.soft : C.dim, a, align: 'right', small: true });
       for (let i = 0; i < r.text.length;) {                          // runs of one colour
         const col = lit(r.line, r.at + i); let j = i + 1;
         while (j < r.text.length && lit(r.line, r.at + j) === col) j++;
-        say(r.text.slice(i, j), CODE.x + i * CODE.cw, ty + 20, { px: CODE.px, fam: MONO, wt: col ? 700 : 400, fill: col ?? (comment ? C.comment : C.text), a, code: true });
+        say(r.text.slice(i, j), CODE.x + i * CODE.cw, ty + 20, { px: CODE.px, fam: MONO, wt: col ? 700 : 400, fill: col ?? (run && on < 0.5 ? C.dim : r.comment ? C.comment : C.text), a, code: true });
         i = j;
       }
       ty += CODE.lh;
@@ -96,17 +105,20 @@
   }
 
   // ---------------------------------------------------------------- always on: what this is, and how far in
-  const lineList = D.code.map((r) => (r.length > 1 ? `${r[0].n}-${r[r.length - 1].n}` : r[0].n)).join(', ');
-  // a path too long for the line loses its first folders, and says so
-  const room = Math.floor((W - 40) / 8.4) - `:${lineList} @ 1234567`.length;
   const cut = (p, fits) => { while (!fits(p) && /[/]/.test(p.replace(/^…[/]/, ''))) p = `…/${p.replace(/^…[/]/, '').replace(/^[^/]*[/]/, '')}`; return p; };
-  const place = cut(D.file, (p) => p.length <= room);
-  function credit(t) {
+  const placeOf = (file, code) => {
+    const lineList = code.map((r) => (r.length > 1 ? `${r[0].n}-${r[r.length - 1].n}` : r[0].n)).join(', ');
+    // a path too long for the line loses its first folders, and says so
+    const room = Math.floor((W - 40) / 8.4) - `:${lineList} @ 1234567`.length;
+    return `${cut(file, (p) => p.length <= room)}:${lineList}`;
+  };
+  const PLACE = placeOf(D.file, D.code);
+  function credit(t, place) {
     const w = say(D.version ? `${D.name} ${D.version}` : D.name, 20, 86, { px: 17, fill: C.text });
     g.font = font(15);
     const terms = D.license ? `${D.license} license` : `license: see ${cut(D.licenseFile, (p) => 20 + w + 12 + g.measureText(`license: see ${p}`).width <= W - 20)}`;
     say(terms, 20 + w + 12, 86, { px: 15, fill: C.soft, small: true });
-    say(`${place}:${lineList} @ ${D.commit.slice(0, 7)}`, 20, 107, { px: 14, fam: MONO, fill: C.soft, small: true });
+    say(`${place} @ ${D.commit.slice(0, 7)}`, 20, 107, { px: 14, fam: MONO, fill: C.soft, small: true });
     box(20, 116, W - 40, 3, 1.5, { fill: C.line }); box(20, 116, (W - 40) * clamp(t / DUR), 3, 1.5, { fill: C.gold });
   }
 
@@ -477,6 +489,107 @@
       };
     },
 
+    /**
+     * A recorded run (T-115): the calls add up, then each stop's code with the lines that ran lit and the rest dim, then
+     * the way down through all of them. Seven beats. The code is git's; the calls, the lines that ran, who called whom
+     * and the network address are the recording's.
+     */
+    ran(act, b0) {
+      const { calls, way, stops, network } = act, B = T.beats.slice(b0, b0 + 7).map((b) => b.start), n = calls.length;
+      const END = T.beats[b0 + 7]?.start ?? DUR, COLS = 18, PITCH = Math.min(23.5, 188 / Math.ceil(n / COLS));
+      const fit = (s, px, room) => { const k = Math.floor(room / (px * 0.6)); return s.length > k ? s.slice(0, k - 1) + '…' : s; };
+      const pop = (t, a, b) => ramp(t, a, 0.3) * (1 - ramp(t, b - 0.2, 0.2));
+      /** every recorded call is one square, in the order they ran */
+      const squares = (y, shown, a, gold = () => 0) => calls.forEach((_, i) => {
+        if (i >= shown) return;
+        const k = gold(i), x = 20 + (i % COLS) * PITCH, r = y + Math.floor(i / COLS) * PITCH, s = PITCH - 4;
+        box(x - k, r - k, s + 2 * k, s + 2 * k, 4, { fill: k > 0.5 ? C.gold : i >= shown - 1 ? C.sky : '#2c4272', a });
+      });
+      const ran0 = cue(b0 + 1, 'instead') - 0.1, count0 = cue(b0, 'makes') - 0.1, first = rowsOf(D.code, true);
+      const at = stops.map((s) => (s.word ? cue(s.beat - 1, s.word) : T.beats[s.beat - 1].start) - 0.15);
+      at.forEach((a, i) => { if (i && a <= at[i - 1]) throw new Error(`short: stop ${i + 1} of the run comes in no later than the one before it`); });
+      const cards = stops.map((s, i) => {
+        const rows = rowsOf(s.code, true), ran = new Set(s.ran), lit = [...new Set(rows.filter((r) => !r.gap && ran.has(r.line)).map((r) => r.line))];
+        const to = at[i + 1] ?? B[6] - 0.15, step = Math.min(0.32, (to - at[i] - 0.6) / (lit.length + 1));
+        return { ...s, rows, lit, from: at[i], to, on: (line) => { const k = lit.indexOf(line); return k < 0 ? null : at[i] + 0.35 + k * step; }, done: at[i] + 0.35 + lit.length * step, h: heightOf(rows), called: s.from };
+      });
+
+      const hook = (t) => {
+        const a = 1 - ramp(t, B[1] - 0.2, 0.2), y = 134, h = heightOf(first);
+        codeCard(y, a, () => C.gold, first);
+        const k = clamp((t - count0) / (B[1] - 0.25 - count0)), shown = t < count0 ? 0 : Math.max(1, Math.round(k * n));
+        if (!shown) return void box(66, y + h - 12, 400 * clamp((t + 0.2) / (count0 + 0.2)), 3, 1.5, { fill: C.gold, a });
+        const w = say(num(shown), 20, y + h + 84, { px: 88, fam: BIG, a });
+        say(shown === 1 ? 'call' : 'calls', 34 + w, y + h + 84, { px: 34, fam: BIG, fill: C.soft, a });
+        say(fit(calls[shown - 1].name, 18, 430), 20, y + h + 124, { px: 18, fam: MONO, fill: C.sky, a });
+        squares(y + h + 146, shown, a);
+      };
+      const guess = (t) => {                                          // reading: every way on is a guess
+        const a = pop(t, B[1] - 0.05, ran0 + 0.2); if (a <= 0) return;
+        box(150, 140, 180, 44, 10, { fill: C.card, stroke: C.gold, a }); say(cards[0].path[0], 240, 169, { px: 21, fam: MONO, a, align: 'center' });
+        for (let r = 0; r < 3; r++) for (let c = 0; c <= r + 1; c++) {
+          const k = ramp(t, B[1] + 0.25 + r * 0.45 + c * 0.1, 0.35), x = 240 + (c - (r + 1) / 2) * 104, y = 236 + r * 100, sway = Math.sin(t * 3 + r * 2 + c) * 4;
+          box(x - 34, y + sway, 68, 48, 10, { stroke: C.dim, a: a * k, dash: [6, 6] });
+          say('?', x, y + 34 + sway, { px: 28, fam: BIG, fill: C.soft, a: a * k, align: 'center' });
+        }
+      };
+      const wrote = (t) => {                                          // running: each call is written down
+        const a = pop(t, ran0, B[2] - 0.15); if (a <= 0) return;
+        box(16, 132, W - 32, 52, 10, { fill: '#060a16', stroke: C.line, a });
+        const typed = act.command.slice(0, Math.ceil(act.command.length * clamp((t - ran0) / 0.6)));
+        say(`$ ${typed}`, 32, 165, { px: 21, fam: MONO, wt: 700, fill: C.gold, a });
+        const list0 = ran0 + 0.75, LH = 26, room = 15, upto = Math.max(0, (t - list0) / Math.max(0.5, B[2] - 0.35 - list0)) * n, whole = Math.min(n, Math.floor(upto));
+        const slide = whole >= room && whole < n ? upto - whole : 0;
+        for (let i = Math.max(0, whole - room); i < whole; i++) {
+          const row = i - Math.max(0, whole - room), y = 216 + (row - slide) * LH, x = 32 + Math.min(8, calls[i].depth - calls[0].depth) * 16;
+          const edge = whole > room && !row ? 1 - slide : 1;
+          say(fit(calls[i].name, 17, RAIL - x), x, y, { px: 17, fam: MONO, fill: i === whole - 1 ? C.sky : way.includes(i) ? C.gold : C.text, a: a * edge });
+        }
+      };
+      const stop = (c, i, t) => {
+        const a = pop(t, c.from, c.to), y = 198, name = c.path.at(-1), up = c.path.at(-2);
+        if (a <= 0) return;
+        say(name, 20, 154, { px: 27, fam: MONO, wt: 700, fill: C.gold, a });
+        say(up ? `called by ${up}, line ${c.called.line}` : `called from ${c.called.file}, line ${c.called.line}`, 20, 182, { px: 17, fill: C.soft, a });
+        const shade = (line) => { const on = c.on(line); return on === null ? 0 : ramp(t, on, 0.3, out); };
+        // the reader's place goes down the lines that ran, over and over, and never rests on one that didn't;
+        // where the call goes out to the network, it stays on that line
+        const leaves = network && c.lit.includes(network.line), pass = 1.3, now = t < c.done ? null : leaves ? network.line : c.lit[Math.floor(clamp(((t - c.done) % pass) / pass, 0, 0.999) * c.lit.length)];
+        codeCard(y, a, () => null, c.rows, { ran: shade, now });
+        const foot = y + c.h + 26, dims = c.rows.some((r) => !r.gap && r.text.trim() && c.on(r.line) === null);
+        box(20, foot - 13, 15, 15, 3, { fill: C.gold, a }); say('ran', 42, foot, { px: 17, a });
+        if (dims) { box(92, foot - 13, 15, 15, 3, { fill: C.dim, a }); say("didn't run", 114, foot, { px: 17, fill: C.soft, a }); }
+        if (network && c.ran.includes(network.line) && c.code.flat().some((l) => l.n === network.line)) {
+          const k = ramp(t, c.done, 0.5) * a, ny = foot + 26, run = ((t - c.done) % 1.2) / 1.2;
+          for (let d = 0; d < 6; d++) box(24 + ((d / 6 + run) % 1) * 120, ny + 22, 8, 8, 4, { fill: C.sky, a: k });
+          box(162, ny, 288, 52, 10, { fill: '#0d2436', stroke: C.sky, a: k });
+          say(network.what, 306, ny + 33, { px: 20, fam: MONO, wt: 700, fill: C.sky, a: k, align: 'center' });
+          return;
+        }
+        c.path.forEach((p, d) => say(fit(p, 17, RAIL - 20 - d * 16), 20 + d * 16, foot + 34 + d * 25, { px: 17, fam: MONO, wt: d === c.path.length - 1 ? 700 : 400, fill: d === c.path.length - 1 ? C.gold : C.soft, a: a * ramp(t, c.from + 0.1 + d * 0.06, 0.25) }));
+      };
+      const total = (t) => {
+        const a = pop(t, B[6] - 0.05, END - 0.15), down = cue(b0 + 6, 'way') - 0.1; if (a <= 0) return;
+        const w = say(num(n), 20, 196, { px: 78, fam: BIG, a }); say('calls', 34 + w, 196, { px: 32, fam: BIG, fill: C.soft, a });
+        const lit = (k) => ramp(t, down + k * 0.28, 0.3), glide = t < down + way.length * 0.28 + 0.3 ? -1 : ((t - down) % 1.4) / 1.4 * way.length;
+        squares(216, Math.ceil(n * clamp((t - B[6] + 0.1) / Math.max(0.5, down - B[6]))), a, (i) => { const k = way.indexOf(i); return k < 0 ? 0 : lit(k) * (Math.floor(glide) === k ? 3 : 1); });
+        way.forEach((i, k) => {
+          const y = 446 + k * 34, on = Math.floor(glide) === k;
+          box(20, y - 16, 20, 20, 4, { fill: C.gold, a: a * lit(k) });
+          say(calls[i].name, 52 + k * 14 + (on ? 4 : 0), y, { px: 20, fam: MONO, wt: 700, fill: on ? C.gold : C.text, a: a * lit(k) });
+        });
+      };
+      const draw = (t) => {
+        if (t < B[1]) return hook(t);
+        if (t < B[2] - 0.15) { guess(t); wrote(t); return; }
+        const i = cards.findIndex((c) => t >= c.from && t < c.to);
+        if (i >= 0) stop(cards[i], i, t); else if (t >= B[6] - 0.15) total(t);
+      };
+      const credits = cards.map((c) => placeOf(c.file, c.code));
+      draw.place = (t) => { const i = cards.findIndex((c) => t >= c.from && t < c.to); return i < 0 ? null : credits[i]; };
+      return draw;
+    },
+
     /** The end card: who made it, where it is, and that the voice is synthetic. */
     end(_act, b0) {
       const b = T.beats[b0].start;
@@ -517,7 +630,7 @@
       const veil = act.to === Infinity ? 0 : clamp((t - act.to + 0.18) / 0.18);
       if (veil > 0) { g.globalAlpha = veil; g.fillStyle = '#0e1530'; g.fillRect(0, 120, W, 500); g.globalAlpha = 1; }
     }
-    credit(t);
+    credit(t, acts.find((act) => t >= act.from && t < act.to)?.draw.place?.(t) ?? PLACE);
     let i = beats.length - 1;
     while (i > 0 && t < beats[i].t - 0.05) i--;
     cap.textContent = beats[i].text;
