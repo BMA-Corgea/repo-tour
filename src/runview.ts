@@ -18,8 +18,10 @@ import { playTimeline, TOUR_PLAY_CSS, TOUR_PLAY_HTML, TOUR_PLAY_SCRIPT } from '.
 export interface RunPage {
   question: string;
   repo: string;
-  /** as the page shows it: see `shownCommand` */
+  /** as the page shows it: see `startOfCommand` and `shownCommand` */
   command: string;
+  /** how many of its arguments are not shown */
+  hidden: number;
   exitCode: number;
   commit: string | null;
   /** the toured files hold changes that are not in the commit */
@@ -46,6 +48,7 @@ const RUN_CSS = `
 .runhead .cmd { display:inline-block; max-width:100%; box-sizing:border-box; padding:5px 10px; background:var(--chip); border-radius:6px;
   font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; overflow-wrap:anywhere; }
 .runhead .cmd::before { content:'$ '; color:var(--muted); }
+.runhead .rest { font-size:13px; color:var(--muted); }
 .runhead .facts { margin:8px 0 0; font-size:13px; color:var(--muted); line-height:1.5; }
 .runhead .facts b { color:var(--ink); font-weight:600; }
 .path { max-height:calc(100vh - 170px); overflow:auto; padding:6px 0; }
@@ -209,6 +212,7 @@ const RUN_SCRIPT = `
     row(dl, s.endName, function (dd) { dd.appendChild(make(s.endCode ? 'code' : 'span', '', s.end)); });
     if (s.outs.length) row(dl, 'Calls out to', function (dd) {
       s.outs.forEach(function (o) { dd.appendChild(make('code', 'v', o)); });
+      if (s.outsMore) dd.appendChild(make('span', 'v', s.outsMore));
     });
   }
 
@@ -304,6 +308,9 @@ function inertAll<T>(v: T): T {
   return v;
 }
 
+/** Said where the list of calls into other packages is cut. */
+const moreOuts = (n: number, unkept: boolean): string => (unkept ? `and ${n > 0 ? `at least ${n}` : 'maybe'} more` : n > 0 ? `and ${n} more` : '');
+
 function pageStop(s: RunStop, all: RunStop[], kept: boolean): Record<string, unknown> {
   const byCall = new Map(all.map((x, n) => [x.call, n]));
   const v = s.outcome.value;
@@ -316,10 +323,11 @@ function pageStop(s: RunStop, all: RunStop[], kept: boolean): Record<string, unk
       : s.via ? `${outsideName(s.via)}, line ${s.via.line}, outside this repository` : 'the command itself',
     fromCode: s.caller?.code ?? null,
     endName: s.outcome.how === 'returned' ? 'Returned' : s.outcome.how === 'raised' ? 'Raised' : 'Ended',
-    end: s.outcome.how === 'returned' ? v ?? (kept ? 'a value that was not kept (only a function\'s first 500 calls keep theirs)' : 'values are turned off') : s.outcome.how === 'raised' ? v ?? 'an exception'
+    end: s.outcome.how === 'returned' ? v ?? (kept ? 'a value that was not kept (only a function\'s first 500 calls keep theirs)' : 'a value, not shown') : s.outcome.how === 'raised' ? v ?? 'an exception'
       : s.outcome.how === 'closed' ? 'closed part-way' : s.outcome.how === 'unknown' ? 'at Python\'s recursion limit' : s.lazy || s.part ? 'with no ending recorded' : 'still open when the recording ended',
     endCode: v !== null,
     outs: [...new Set(s.outs.map((o) => `${o.module}.${o.name}, from line ${o.line}`))].slice(0, 6),
+    outsMore: moreOuts(new Set(s.outs.map((o) => `${o.module}.${o.name} ${o.line}`)).size - 6, s.moreOuts),
     jumps: all.flatMap((x) => (x.parent !== null && x.parent === s.call && x.caller?.line ? [{ line: x.caller.line, stop: byCall.get(x.call)! }] : [])),
   };
 }
@@ -335,7 +343,8 @@ export function renderRunView(run: RunPage): string {
     code: run.code,
   };
   const where = run.commit ? `commit <b>${t(run.commit.slice(0, 10))}</b>${run.dirty ? ', with changes that are not committed' : ''}` : 'not in a git commit';
-  const left = c.left === 0 ? (c.atLeast ? '' : 'None is left out.') : `The other ${c.left === 1 ? 'one is' : `${c.left.toLocaleString('en-US')} are`} left out.`;
+  const unnamed = c.unnamed ? ` ${c.atLeast ? 'At least ' : ''}${count(c.unnamed, 'call')} of lambdas or generator expressions also ran; they have no name, so no stop.` : '';
+  const left = c.left === 0 ? (c.atLeast || c.unnamed ? '' : 'None is left out.') : `The other ${c.left === 1 ? 'one is' : `${c.left.toLocaleString('en-US')} are`} left out.`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -362,9 +371,9 @@ export function renderRunView(run: RunPage): string {
 
 <header class="runhead">
   <h1>${t(run.question)}</h1>
-  <code class="cmd">${t(run.command)}</code>
+  <code class="cmd">${t(run.command)}</code>${run.hidden ? ` <span class="rest">and ${count(run.hidden, 'argument')}, not shown</span>` : ''}
   <p class="facts">Recorded on <b>${t(dateOf(run.recordedAt))}</b>, ${where}, Python ${t(run.python)}, exit code ${run.exitCode}.
-    ${c.atLeast ? 'At least ' : ''}${count(c.calls, 'call')} to ${count(c.functions, 'function')} ran. ${count(c.stops, 'is a stop', 'are stops')} here. ${left}</p>
+    ${c.atLeast ? 'At least ' : ''}${count(c.calls, 'call')} to ${count(c.functions, 'function')} ran. ${count(c.stops, 'is a stop', 'are stops')} here. ${left}${unnamed}</p>
 </header>
 
 <div class="layout">

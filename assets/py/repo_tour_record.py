@@ -21,6 +21,7 @@ What it writes, one JSON list per line, to run-<pid>.jsonl:
       a call ended. how: r returned, x raised, o still open when the recording ended, u it ended at Python's recursion
       limit, where there was no room to look. outs: the functions outside the repository it called itself, as [line,
       module, function, is it the standard library]. in part: tracing was off for a while as it ran, so lines may be missing.
+  ["v", call]                                            it was no call: a generator thrown away before it was started
   ["l"]                                                  the limit on calls was reached: later ones are only counted
   ["n", func, count]                                     how often a function ran in all, when that limit was reached
   ["z", calls, notes, modules]                           the end; a recording without it was cut off
@@ -163,6 +164,7 @@ def _start():
     from opcode import opmap
     RETURNS = frozenset(opmap[n] for n in ("RETURN_VALUE", "RETURN_CONST") if n in opmap)
     YIELDS = frozenset(opmap[n] for n in ("YIELD_VALUE", "YIELD_FROM", "SEND", "RETURN_GENERATOR") if n in opmap)
+    MADE = opmap.get("RETURN_GENERATOR")  # 3.11 and later: where a generator stands until it is started
     # Before 3.11 a frame that waits in `yield from` or `await` stands one instruction before it.
     # 3.13 has already moved on to the RESUME after a yield when it reports that the frame was left
     RESUMES = opmap["RESUME"] if sys.version_info[:2] == (3, 13) else -2
@@ -181,6 +183,8 @@ def _start():
     # Every repeat is bounded, so that a long value cannot make a pattern slow.
     WORDS = (r"(?:passw|passphrase|passcode|pass(?![a-z])|pwd|(?<![a-z])(?:pw|pin|otp|jwt|creds?)(?![a-z])"
              r"|secret|token(?!i[sz])|auth(?!or(?!i[sz]))|cookie|session|credential|bearer"
+             r"|signature|hmac|card[ _\-]?number|connection[ _\-]?string|webhook|(?:verification|backup)[ _\-]?codes?|mnemonic"
+             r"|(?<![a-z])(?:cvv|ssn|psk|dsn|sig|pat|seed)(?![a-z])"
              r"|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _\-])(?<!foreign[ _\-])key(?!board|word))")
     SECRET = re.compile(WORDS, re.I)
     WHOSE = r"(?:\s{1,4}(?:for|of)\s{1,4}[\w.@\-]{1,60}|\s{0,4}\([^()\r\n]{0,60}\))?"  # password for bob, password (bob)
@@ -203,7 +207,9 @@ def _start():
     SCHEME = re.compile(r"\b(bearer|basic|digest|negotiate)\s+[\w.~+/=\-]{6,}", re.I)
     SHAPED = re.compile(
         r"\b(?:sk|pk|rk)[-_][\w\-]{12,}|\bgh[pousr]_\w{16,}|\bgithub_pat_\w{16,}|\bxox[a-z]-[\w\-]{8,}|\bAKIA[0-9A-Z]{12,}"
-        r"|\beyJ[\w\-]{8,}\.[\w\-]+(?:\.[\w\-]*)?|\bAIza[\w\-]{20,}|-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*", 0)
+        r"|\beyJ[\w\-]{8,}\.[\w\-]+(?:\.[\w\-]*)?|\bAIza[\w\-]{20,}"
+        r"|\bglpat-[\w\-]{10,}|\bnpm_\w{16,}|\bhf_\w{16,}|\bpypi-[\w\-]{16,}|\bwhsec_[\w+/=]{10,}|\bSG\.[\w\-]{8,}(?:\.[\w\-]+)?|\bshp[a-z]{2}_\w{10,}"
+        r"|\bya29\.[\w\-]{8,}|\bGOCSPX-[\w\-]{8,}|\bASIA[0-9A-Z]{12,}|(?<=hooks\.slack\.com/)[^\s\"'<>]+|(?<=/api/webhooks/)[^\s\"'<>]+|-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*", 0)
     HIDDEN = "\u2039hidden\u203a"
     WINDOW = 1024
     _tname = type.__dict__["__name__"].__get__
@@ -486,7 +492,7 @@ def _start():
 
     class Call(object):
         """One call of one function: its trace function is its frame's f_trace, so a resumed generator finds it again."""
-        __slots__ = ("id", "func", "lines", "inner", "exc", "at", "seen", "resumes", "outs", "have", "cut", "told", "part")
+        __slots__ = ("id", "func", "lines", "inner", "exc", "at", "seen", "resumes", "outs", "have", "cut", "told", "part", "shut")
 
         def __init__(self, func):
             self.id = next(call_ids)
@@ -496,6 +502,7 @@ def _start():
             self.exc = None    # the exception on its way out, until another line runs
             self.at = -1       # the instruction it was met at
             self.seen = None   # the only exception this call has met, or False once it has met two
+            self.shut = None   # the GeneratorExit of its closing, when that is the last it met
             self.resumes = 0
             self.outs = None
             self.told = 0      # how many of its lines are written down
@@ -540,15 +547,28 @@ def _start():
                     pass  # it yielded, or waits: it is not over
                 else:
                     # `finally` and `with` let an exception on without an event: it is named when it can only be the one
-                    self.end("x", frame.f_lineno, self.exc or self.seen or None)
+                    self.end("x", frame.f_lineno, self.exc or self.seen or self.shut or None)
             elif event == "exception":
-                self.lines.add(frame.f_lineno)
                 at = frame.f_lasti
+                if at < 0 and self.func.gen:
+                    self.never()
+                    return
+                self.lines.add(frame.f_lineno)
                 if arg[0] is StopIteration and at >= 0 and self.func.bytes[at] in ENDS:
                     return
                 self.at = at
                 self.exc = raised(arg)
+                self.shut = self.exc if arg[0] is GeneratorExit else None
                 self.seen = self.exc if self.seen is None or self.seen == self.exc else False
+
+        def never(self):
+            """Before 3.11 a generator that is made and never started is seen once, as it is thrown away: not a call."""
+            if self.id in open_calls:
+                del open_calls[self.id]
+                buf.append(["v", self.id])
+                self.func.count -= 1
+                if not state["over"]:
+                    state["calls"] -= 1
 
         def value(self, arg):
             if not VALUES or self.func.count > MAX_VALUED:
@@ -588,6 +608,9 @@ def _start():
 
     def passed(frame, event, arg):
         """For a generator that began after the limit: it is counted once, not each time it goes on."""
+        if event == "exception" and frame.f_lasti < 0 and state["over"]:  # see Call.never
+            state["over"] -= 1
+            funcs[id(frame.f_code)].count -= 1
         return passed
 
     def when_threading_is_loaded(frame, event, arg):
@@ -690,6 +713,8 @@ def _start():
                     call.resumes += 1
                     call.exc = None
                 return again
+        if code.co_flags & (GENERATOR | ASYNC) and frame.f_lasti >= 0 and MADE is not None and MADE in code.co_code[max(0, frame.f_lasti - 2):frame.f_lasti + 1:2]:
+            return None  # made and never started: closing it, or an error thrown into it, ends it before its first line
         func = funcs.get(id(code))
         if func is None:
             if code.co_name == "<module>":
@@ -735,7 +760,12 @@ def _start():
         values = have = None
         if VALUES and func.names and func.count <= MAX_VALUED:
             have = frame.f_locals
-            values = [[n, named(n, have[n])] for n in func.names if n in have]
+            values, before = [], None
+            for n in func.names:  # setenv("API_KEY", "..."): one argument names the next
+                if n in have:
+                    v = have[n]
+                    values.append([n, HIDDEN if before is not None and v is not None and hides_next(before, v) else named(n, v)])
+                    before = v
         call = Call(func)
         if READ_BACK:
             call.have = have

@@ -35,10 +35,10 @@ beforeAll(() => {
 });
 afterAll(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
 
-async function tour(py: string, script: string, args: string[] = [], maxCalls?: number, env = ENV): Promise<Toured> {
+async function tour(py: string, script: string, args: string[] = [], maxCalls?: number, env = ENV, values = true): Promise<Toured> {
   const repo = path.join(dir, 'edge');
   const view = path.join(dir, `p${pages++}.html`);
-  const r = await runTour({ repo, cwd: repo, ask: null, view, values: true, env, stdio: 'pipe', command: [py, script, ...args], ...(maxCalls ? { maxCalls } : {}) });
+  const r = await runTour({ repo, cwd: repo, ask: null, view, values, env, stdio: 'pipe', command: [py, script, ...args], ...(maxCalls ? { maxCalls } : {}) });
   const html = r.page ? fs.readFileSync(r.page, 'utf8') : '';
   const stops = html ? (JSON.parse(/window\.__RUN__ = (.*);<\/script>/.exec(html)![1]!) as { stops: Stop[] }).stops : [];
   const by = (title: string): Stop => {
@@ -58,9 +58,9 @@ function plain(py: string, script: string, args: string[] = []): Promise<[number
   });
 }
 /** Every row the recorder wrote, for what a page would not show. */
-async function recorded(py: string, script: string): Promise<string> {
+async function recorded(py: string, script: string, values = true): Promise<string> {
   const repo = path.join(dir, 'edge');
-  const r = await recordRun({ root: repo, command: [py, script], cwd: repo, values: true, stdio: 'pipe', env: ENV });
+  const r = await recordRun({ root: repo, command: [py, script], cwd: repo, values, stdio: 'pipe', env: ENV });
   const data = path.join(r.dir, 'data');
   const rows = fs.readdirSync(data).filter((f) => f.endsWith('.jsonl')).map((f) => fs.readFileSync(path.join(data, f), 'utf8')).join('');
   fs.rmSync(r.dir, { recursive: true, force: true });
@@ -154,7 +154,11 @@ describe('what is recorded is what happened', () => {
       const t = await tour(py, 'many.py', [], 40);
       expect([v, t.by('tick').times]).toEqual([v, 300]);
       expect(t.by('tick').text).toContain('It ran 300 times in all');
-      expect(t.html).toContain('later calls were only counted');
+      // the calls kept and the calls only counted add up to the total the page opens with
+      const num = (re: RegExp): number[] => re.exec(t.html)!.slice(1).map((x) => Number(x.replace(/,/g, '')));
+      const [total] = num(/([\d,]+) calls to \d+ functions ran/);
+      const [kept, of, rest] = num(/keeps the first ([\d,]+) of those ([\d,]+) calls\. The other ([\d,]+) were only counted/);
+      expect([v, total, of, kept! + rest!]).toEqual([v, 306, 306, 306]);
     }));
   }, 60_000);
 
@@ -310,4 +314,65 @@ describe('a recording that is not whole says so', () => {
     expect(got).toBe(code);
     expect(fs.readFileSync(view, 'utf8')).toContain('The program ended without a word to the recorder');
   }, 60_000);
+});
+
+describe('nothing the program held in memory is kept unless --values asks for it', () => {
+  it('no argument, return, yielded value, file name or error message is in the page or in the recording', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const off = await tour(py, 'unshown.py', ['mem-word', '--password', 'mem-flag'], undefined, ENV, false);
+      expect([v, off.stops.map((s) => s.title)]).toEqual([v, ['main', 'argument', 'returned', 'steps', 'touched', 'fails']]);
+      // the source is shown as it is, and spells `mem-` alone: what was put together at run time is what must not be here
+      expect([v, off.html.match(/mem-\w+/g)]).toEqual([v, null]);
+      expect([v, (await recorded(py, 'unshown.py', false)).match(/mem-\w+/g)]).toEqual([v, null]);
+      expect(off.html).toMatch(/<code class="cmd">python\S* unshown\.py<\/code> <span class="rest">and 3 arguments, not shown<\/span>/);
+      expect(off.by('fails').end).toContain('Refused');
+      expect(off.html).toContain('No argument, return value or error message is on this page');
+      expect(off.html).toContain('The source is shown as it is');
+      const on = await tour(py, 'unshown.py', ['mem-word']);
+      for (const word of ['mem-arg', 'mem-return', 'mem-error', 'mem-word']) expect([v, word, on.html.includes(word)]).toEqual([v, word, true]);
+      expect(on.html).not.toContain('mem-named');
+      expect(on.html).toContain('this may miss some: look the page over before you share it');
+    }));
+  }, 60_000);
+});
+
+describe('the totals are true', () => {
+  it('counts lambdas that ran, though a stop needs a name', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'lambdas.py');
+      expect([v, t.html.match(/[\d,]+ calls to \d+ functions ran/)?.[0]]).toEqual([v, '2 calls to 2 functions ran']);
+      expect(t.html).toContain('3 calls of lambdas or generator expressions also ran');
+      expect(t.html).not.toContain('None is left out');
+      expect(t.say.join(' ')).toContain('3 calls of lambdas or generator expressions not shown');
+      const only = await tour(py, 'onlylambda.py');
+      expect([v, only.page, only.say.join(' ')]).toEqual([v, null, expect.stringContaining('only lambdas or generator expressions were recorded (2 calls)')]);
+    }));
+  }, 60_000);
+
+  it('a generator or coroutine that was made and never started is no call, before and past the limit', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'unstarted.py', ['1']);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'tick', 'handled']]);
+      expect([v, t.html.match(/[\d,]+ calls to \d+ functions ran/)?.[0]]).toEqual([v, '3 calls to 3 functions ran']);
+      // it handled an error, and was closed later: no exception ended it. From 3.12 on, Python may close it without waking it
+      expect([v, t.by('handled').endName, t.by('handled').end]).toEqual([v, 'Ended', expect.stringMatching(/^(closed part-way|with no ending recorded)$/)]);
+      const long = await tour(py, 'unstarted.py', ['60'], 40);
+      expect([v, long.html.match(/[\d,]+ calls to \d+ functions ran/)?.[0]]).toEqual([v, '62 calls to 3 functions ran']);
+    }));
+  }, 60_000);
+
+  it('says where the list of calls into other packages is cut', async () => {
+    const lib = path.join(dir, 'lib');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.writeFileSync(path.join(lib, 'nine.py'), [...'abcdefghi'].map((n) => `def ${n}():\n    return 1\n`).join('\n'));
+    const t = await tour(PY, 'calls_out.py', [], undefined, { ...ENV, PYTHONPATH: lib });
+    const s = t.by('main') as unknown as { outs: string[]; outsMore: string };
+    expect([s.outs.length, s.outsMore]).toEqual([6, 'and 3 more']);
+  }, 30_000);
+
+  it('does not claim that nothing ran when the recorder may have been turned off', async () => {
+    const t = await tour(PY, 'unwatched.py');
+    expect([t.code, t.page]).toEqual([0, null]);
+    expect(t.say.join(' ')).toMatch(/was recorded\. Either none ran, or the recorder could not see it: a debugger, a tracer/);
+  }, 30_000);
 });

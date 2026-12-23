@@ -17,6 +17,8 @@ import { nameDefinitions } from './extract.js';
 export const SKIPPED = ['.git', '.hg', '.venv', 'venv', '.tox', '.nox', '.eggs', 'node_modules', 'site-packages', 'dist-packages', '__pycache__'];
 const MAX_CALLS = 200_000;
 const VERSION = 1;
+/** The recorder keeps this many calls into other packages for one call: MAX_OUTS there. */
+export const MAX_OUTS = 40;
 
 /** d: a function. g: a generator. a: async. l: a lambda or a loose generator expression. c: a class body. m: a module, M: the main one.
  * x: a function made while the program ran under the name of a file that does not hold it, as templates are. */
@@ -184,6 +186,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
     loose: false, unseen: false, modules: new Map(), others: 0,
   };
   const early = new Map<number, Touch[]>();
+  const never = new Set<number>();
   const rl = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
   for await (const line of rl) {
     let r: Row;
@@ -241,6 +244,8 @@ export async function readRecording(file: string): Promise<Recording | null> {
         const x = list(o);
         return { line: num(x[0]) ?? 0, module: str(x[1]) ?? '?', name: str(x[2]) ?? '?', standard: x[3] === true };
       });
+    } else if (r[0] === 'v') {
+      never.add(id);
     } else if (r[0] === 'l') {
       rec.capped = true;
     } else if (r[0] === 'n') {
@@ -263,6 +268,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
       for (const m of list(r[3])) rec.modules.set(str(list(m)[0]) ?? '', str(list(m)[1]) ?? '');
     }
   }
+  if (never.size) calls.splice(0, calls.length, ...calls.filter((c) => !never.has(c.id)));
   for (const f of funcs) if (f && isFunction(f.kind) && !holdsDef(files[f.file]!.text, f)) f.kind = 'x';
   const ran = new Map<number, Set<number>>();
   for (const c of calls) {

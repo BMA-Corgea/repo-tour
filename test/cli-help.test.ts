@@ -198,6 +198,13 @@ describe('the full usage', () => {
     }
   }, 40_000);
 
+  it('run --help says when a model is asked, and that values are off', () => {
+    const r = run(['run', '--help']);
+    expect(r.out).toContain('A model is asked only with --ask');
+    expect(r.out).not.toContain('No model is asked');
+    expect(r.out).toMatch(/--no-values +show none of them \(the default\)/);
+  });
+
   it('help <command> prints that command’s usage and exits 0', () => {
     const r = run(['help', 'tour']);
     expect(r.code, r.err).toBe(0);

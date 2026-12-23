@@ -75,8 +75,13 @@ Ollama model ship as providers; adding another is one entry in `src/llm.ts`.
 
 This runs your command, records which functions of the repository it called, and writes one page
 that walks through them in the order they ran. Lines that ran are bright and the rest are dim.
-Each stop says which line called it, how deep it is, and what it was given and returned. A stop
-can only be a call that was recorded. At most 14 are shown, and the page says how many it left out.
+Each stop says which line called it, how deep it is and how it ended. A stop can only be a call that
+was recorded. At most 14 are shown, and the page says how many it left out.
+
+By default nothing your program held in memory is kept: no argument, no return value, no error
+message. The page shows the command only up to its script. `--values` adds all of these. What looks
+like a secret by its name or its shape is then hidden, but **this may miss some, so look the page
+over before you share it**. Either way the page shows your source as it is, with anything typed into it.
 
 With `--ask`, a model picks which recorded calls answer the question and writes the first sentence
 at each stop. It sees names and code that ran, never recorded values. It can only pick from the
@@ -85,14 +90,17 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
 
 - Python programs only, 3.9 or later. The recorder uses the standard library and adds nothing to
   the repository.
-- Values are shown for plain built-in types only, cut short, and hidden when the name looks like a
-  secret. `--no-values` leaves them all out. Look the page over before you share it.
+- Values are shown for plain built-in types only, and cut short.
+- Lambdas, and generator expressions handed to other code, are counted but are never a stop.
 - It follows one process. It does not follow C code, the inside of other packages, or other
   programs the command starts.
 - Python hides from a recorder what runs while the recorder itself is at work. So a signal handler
   or a `__del__` can go unseen, and the error text of a Ctrl-C can name the recorder's own file.
 - In Python 3.9 and 3.10, threads that change one shared local variable can lose changes while any
   tool traces them, so a total they share may differ from a plain run.
+- Recording takes a little of Python's stack, so runaway recursion hits the limit about one call sooner.
+- Killing repo-tour itself with SIGKILL leaves its folder, `repo-tour-run-…`, in the system's temporary
+  folder. Only you can read it. It holds the recording: names and source, and values with `--values`.
 - When a run ends suddenly, or something else takes over tracing, counts read "at least".
 
 ## Also
