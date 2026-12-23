@@ -68,7 +68,7 @@ import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
 import { prepareClip, repoOfPage, spoken, findRecorder, runClip, outDir, ClipRefusal } from './clip.js';
 import { narrate as narrateStop } from './narrate.js';
-import { prepareShort, voiceShort, shortPage, recordShort, SHORT_FPS, SHORT_MAX_S } from './short.js';
+import { prepareShort, voiceShort, shortPage, recordShort, stillStretches, SHORT_FPS, SHORT_MAX_S, SHORT_STILL_S } from './short.js';
 import {
   voiceStops, voiceLine, knownNames, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, voiceRecord, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
   type VoiceResult, type BesideFile, type PageVoice,
@@ -732,7 +732,14 @@ async function main(): Promise<void> {
       }
       console.log(`  clip               ${inert(run.recorded.clip)}`);
       console.log(`  contact sheet      ${inert(run.recorded.sheet)}`);
-      console.log(`  recorded           ${run.recorded.frames ?? '?'} frames, ${inert(run.recorded.size ?? '?')}; decoded ${inert(run.recorded.decode ?? '?')}, in ${spoken(run.seconds)}\n`);
+      console.log(`  recorded           ${run.recorded.frames ?? '?'} frames, ${inert(run.recorded.size ?? '?')}; decoded ${inert(run.recorded.decode ?? '?')}, in ${spoken(run.seconds)}`);
+      // the last beat is the end card, which may rest; everything before it has to move
+      const still = await stillStretches(run.recorded.clip, voice.timings.beats.at(-1)!.start);
+      if (still.length) {
+        console.error(`repo-tour short: the clip is made, but its picture stands still for over ${SHORT_STILL_S} s: ${still.map((x) => `${x.from.toFixed(1)} to ${x.to.toFixed(1)} s`).join(', ')}`);
+        process.exit(1);
+      }
+      console.log(`  movement           never still for over ${SHORT_STILL_S} s before the end card\n`);
       return;
     } catch (err) {
       if (!(err instanceof ClipRefusal)) throw err;

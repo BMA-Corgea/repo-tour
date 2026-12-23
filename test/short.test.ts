@@ -6,6 +6,8 @@
  *     working tree changes nothing.
  *   - A picture's number is looked up in the measured facts, and a missing one is refused.
  *   - Captions start on the word they start with in the voice.
+ *   - A finished clip whose picture stands still for over 1.5 s before the end card fails, however much the progress
+ *     bar and the captions move.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -123,4 +125,42 @@ describe('short: numbers and captions', () => {
   it('refuses acts that leave a beat without a picture', () => {
     expect(() => prepareShort(plan((p) => { p.acts[0]!.beats = [1, 1]; }))).toThrow('the acts cover beats 1 to 1, and the plan has 2');
   });
+});
+
+/** snap's ffmpeg sees only plain folders under $HOME, so this one works there */
+const ffmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
+describe.skipIf(!ffmpeg)('short: the picture keeps moving', () => {
+  let home = '';
+  beforeAll(() => { home = fs.mkdtempSync(path.join(os.homedir(), 'rt-short-still-')); });
+  afterAll(() => { fs.rmSync(home, { recursive: true, force: true }); });
+
+  /** the command itself, with a voice of two beats (the end card from 4 s) and a recorder that films `boxes` */
+  function made(name: string, boxes: string): { code: number | null; out: string; err: string } {
+    const out = path.join(home, name), narrate = path.join(home, `${name}-narrate.sh`), rec = path.join(home, `${name}-clip.mjs`);
+    fs.writeFileSync(narrate, `#!/bin/sh\nprintf '%s' '${JSON.stringify({ duration: 7, beats: [{ start: 0.3, end: 3.5, words: [] }, { start: 4, end: 6, words: [] }] })}' > "$2/timings.json"\n`, { mode: 0o755 });
+    fs.writeFileSync(rec, `import { execFileSync } from 'node:child_process'; import fs from 'node:fs';
+const out = process.argv[3];
+execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=0x0a0f1e:s=1080x1920:r=30:d=7', '-vf', ${JSON.stringify(boxes)}, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', out + '/clip.mp4']);
+fs.writeFileSync(out + '/clip.json', JSON.stringify({ clip: 'clip.mp4', frames: 210, size: '1080x1920', decode: 'clean' }));
+`);
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'src/cli.ts'), 'short', plan(), '--out', out],
+      { encoding: 'utf8', env: { ...process.env, REPO_TOUR_NARRATE: narrate, REPO_TOUR_CLIP: rec } });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  }
+  // drawbox takes no time in its place, so what moves is a box drawn afresh for each tenth of a second
+  const sweep = (y: number, from: number, to: number): string => Array.from({ length: (to - from) * 10 }, (_, i) =>
+    `drawbox=x=${(i * 90) % 900}:y=${y}:w=160:h=90:color=white:t=fill:enable='between(t,${(from + i / 10).toFixed(2)},${(from + i / 10 + 0.09).toFixed(2)})'`).join(',');
+
+  it('fails a clip whose picture stands still, naming when, though its bar and captions move', () => {
+    const r = made('still', [sweep(700, 0, 1), sweep(100, 0, 7), sweep(1300, 0, 7)].join(','));
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/its picture stands still for over 1\.5 s: (0\.9|1\.0) to 4\.0 s/);
+  }, 60_000);
+
+  it('passes one that moves up to the end card, which may rest', () => {
+    const r = made('moving', sweep(700, 0, 4));
+    expect(r.err).toBe('');
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('never still for over 1.5 s before the end card');
+  }, 60_000);
 });

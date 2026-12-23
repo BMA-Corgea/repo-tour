@@ -228,3 +228,22 @@ export async function voiceShort(short: PreparedShort, out: string, narrate: str
 export function recordShort(page: string, out: string, voice: string, recorder: string): Promise<RecordRun> {
   return runRecorder(recorder, [page, out, '--scene', SHORT_SCENE, '--fps', String(SHORT_FPS), '--width', String(SHORT_WIDTH), '--narration', voice], out);
 }
+
+/** The longest the picture may stand still before the end card. A phone's thumb moves on at about this. */
+export const SHORT_STILL_S = 1.5;
+export interface Still { from: number; to: number }
+
+/**
+ * Where the finished clip's picture stands still for longer than `most` seconds before `until`: ffmpeg's freezedetect,
+ * on the picture alone (CSS y 122 to 622), since the progress bar above it and the captions below it always move.
+ */
+export async function stillStretches(clip: string, until: number, most = SHORT_STILL_S, ffmpeg = 'ffmpeg'): Promise<Still[]> {
+  const ran = await new Promise<{ err: Error | null; said: string }>((resolve) => {
+    execFile(ffmpeg, ['-hide_banner', '-nostdin', '-t', String(until), '-i', clip, '-an', '-vf', `crop=1080:1000:0:244,freezedetect=n=-60dB:d=${most}`, '-f', 'null', '-'],
+      { maxBuffer: 1 << 26 }, (err, stdout, stderr) => resolve({ err, said: `${stdout}\n${stderr}` }));
+  });
+  if (ran.err) refuse(`the finished clip could not be checked for still stretches: ${inert(ran.said.trim().split('\n').at(-1) || ran.err.message)}`);
+  const at = (what: string): number[] => [...ran.said.matchAll(new RegExp(`freeze_${what}: ([\\d.]+)`, 'g'))].map((m) => Number(m[1]));
+  const ends = at('end');
+  return at('start').map((from, i) => ({ from, to: ends[i] ?? until }));   // one that runs to the end has no end line
+}
