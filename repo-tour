@@ -14,6 +14,7 @@
 #   ./repo-tour digest [path] [--flags]   digest a repo and open the plain browsable view
 #   ./repo-tour open   [path|id]          re-open a saved tour WITHOUT re-digesting
 #   ./repo-tour tours                     the library: every tour you have made, pick one
+#   ./repo-tour providers                 which models can write explanations on this machine
 #   ./repo-tour doctor                    check node, deps and parser grammars
 #   ./repo-tour build                     compile src/ to dist/
 #   ./repo-tour test                      run the acceptance suite
@@ -254,11 +255,12 @@ cmd_doctor() {
   return $bad
 }
 
+cmd_providers() { _need_node; _need_deps; ( cd "$ROOT" && npx tsx src/cli.ts providers "$@" ); }
 cmd_build() { _need_node; _need_deps; ( cd "$ROOT" && npx tsc -p tsconfig.json ) && _ok "compiled to dist/"; }
 cmd_test()  { _need_node; _need_deps; ( cd "$ROOT" && npx vitest run ); }
 
 usage() {
-  sed -n '3,34p' "$ROOT/repo-tour" | sed 's/^# \{0,1\}//'
+  sed -n '3,35p' "$ROOT/repo-tour" | sed 's/^# \{0,1\}//'
 }
 
 cmd_pr() { # cmd_pr [<number>] [--base R --head R] [flags...]
@@ -325,6 +327,7 @@ case "$cmd" in
   digest)          shift || true; cmd_run digest "$@" ;;
   open)            shift || true; cmd_open "$@" ;;
   tours|library)   cmd_tours ;;
+  providers)       shift || true; cmd_providers "$@" ;;
   doctor)          cmd_doctor ;;
   build)           cmd_build ;;
   test)            cmd_test ;;

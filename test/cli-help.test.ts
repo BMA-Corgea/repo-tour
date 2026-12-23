@@ -133,6 +133,16 @@ const COMMANDS: Array<[string[], string]> = [
 /** The full usage names every command; a command's own usage names only its own. */
 const OTHERS = ['digest', 'tour', 'plan', 'inspect', 'serve', 'providers', 'list', 'open', 'clip', 'short', 'library', 'pr'];
 
+describe('T-115: the launcher has the providers command that the README and the help name', () => {
+  it('./repo-tour providers lists what can run here', () => {
+    const r = spawnSync('bash', [path.join(ROOT, 'repo-tour'), 'providers'], { cwd: repo, env, encoding: 'utf8', timeout: 30_000 });
+    fs.rmSync(calls, { force: true }); // asking whether a program is there starts its stand-in
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^ {2}✓ claude /m);
+    expect(r.stdout).toMatch(/^ {2}[✓✗] ollama /m);
+  }, 40_000);
+});
+
 describe('a command with --help or -h prints its usage and does nothing else', () => {
   for (const [cmd, first] of COMMANDS) {
     for (const flag of ['--help', '-h']) {

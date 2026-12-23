@@ -7,10 +7,23 @@ files actually carry it, and builds a guided tour — the system first, then the
 reasoning written by reading the lines it points at.
 
 ```bash
-./start.sh          # opens http://127.0.0.1:7788
+git clone https://github.com/BMA-Corgea/repo-tour
+cd repo-tour
 ```
 
-Load a repository, press **Build the tour**, and read.
+You need git and Node 20 or later. `run` also needs Python 3.9 or later. The packages repo-tour uses are
+installed the first time you run it. Type every command on this page in the `repo-tour` folder.
+
+There are two ways in. **To tour a repository:**
+
+```bash
+./start.sh
+```
+
+This opens http://127.0.0.1:7788. Load a repository, press **Build the tour**, and read. Ctrl-C stops it.
+
+**To tour what a Python command runs**, use `./repo-tour run`. There is
+[an example to paste](#a-tour-of-what-ran) below.
 
 ---
 
@@ -69,11 +82,51 @@ Ollama model ship as providers; adding another is one entry in `src/llm.ts`.
 
 ## A tour of what ran
 
+Write a small program, then tour a run of it:
+
 ```bash
-./repo-tour run ~/code/requests --ask "Where does requests.get go before it touches the network?" -- python get.py
+mkdir -p ~/shop
+cat > ~/shop/shop.py <<'EOF'
+def price(item):
+    return {"tea": 3, "cake": 5}[item]
+
+
+def discount(cost):
+    return cost - 2
+
+
+def total(basket):
+    cost = 0
+    for item in basket:
+        cost += price(item)
+    if cost > 10:
+        cost = discount(cost)
+    return cost
+
+
+print("Total:", total(["tea", "cake", "cake"]))
+EOF
+./repo-tour run ~/shop -- python3 ~/shop/shop.py
 ```
 
-This runs your command, records which functions of the repository it called, and writes one page
+The folder after `run` is the code to tour. The command after `--` is what to run.
+
+To tour a package, install it from its own folder first, so that Python runs the copy you are touring. This does
+that for `requests`, in a Python environment of its own:
+
+```bash
+git clone https://github.com/psf/requests ~/code/requests
+python3 -m venv ~/code/requests-env
+~/code/requests-env/bin/python3 -m pip install -e ~/code/requests
+cat > ~/code/get.py <<'EOF'
+import requests
+
+print(requests.get("https://example.com"))
+EOF
+./repo-tour run ~/code/requests --ask "Where does requests.get go before it touches the network?" -- ~/code/requests-env/bin/python3 ~/code/get.py
+```
+
+`run` runs your command, records which functions of the repository it called, and writes one page
 that walks through them in the order they ran. Lines that ran are bright and the rest are dim.
 Each stop says which line called it, how deep it is and how it ended. A stop can only be a call that
 was recorded. At most 14 are shown, and the page says how many it left out.
