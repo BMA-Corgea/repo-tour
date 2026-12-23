@@ -233,17 +233,33 @@ describe('values are shown safely', () => {
     expect(shownCommand(['python', 'a.py', '--user', 'bob', 'plain'], repo)).toBe('python a.py --user bob plain');
   });
 
-  it('shows a command only up to its script or module, and counts the rest', () => {
-    const start = (...c: string[]): string => { const s = startOfCommand(c, repo, '/home/someone'); return `${s.text} +${s.hidden}`; };
-    expect(start('/usr/bin/python3', `${repo}/app.py`, 'hunter2', '-phunter2')).toBe('python3 app.py +2');
-    expect(start('python', '-X', 'utf8', '-m', 'pytest', '-k', 'hunter2')).toBe('python -X utf8 -m pytest +2');
-    expect(start('python', '/home/someone/x.py')).toBe('python ~/x.py +0');
-    for (const c of [['python', '-c', 'login("hunter2")'], ['env', 'GH_PAT=hunter2', 'python', 'app.py', 'hunter2'], ['uv', 'run', 'python', 'app.py', 'hunter2'],
-      ['python', '-', 'hunter2'], ['pytest', '-k', 'hunter2'], ['python', '-W', 'ignore', 'app.py', '--token', 'hunter2'], ['python', '-chunter2'], ['tool', 'hunter2']]) {
-      const s = startOfCommand(c, repo);
-      expect([c, s.text.includes('hunter2'), s.hidden > 0]).toEqual([c, false, true]);
-    }
+  it('shows Python with its script or module, any other program by its name alone, and counts the rest', () => {
+    const start = (...c: string[]): string => { const s = startOfCommand(c); return `${s.text} +${s.hidden}`; };
+    for (const [want, ...c] of [
+      ['python3 app.py +2', '/usr/bin/python3', `${repo}/app.py`, 'hunter2', '-phunter2'],
+      ['python -X -m pytest +3', 'python', '-X', 'opt=hunter2', '-m', 'pytest', '-k', 'hunter2'],
+      ['python -W app.py +1', 'python', '-W', 'ignore:hunter2', 'app.py'],
+      ['python -W -uX app.py +2', 'python', '-Wignore:hunter2', '-uXopt=hunter2', '/srv/hunter2/app.py'],
+      ['python -um pytest +1', 'python', '-umpytest', 'hunter2'],
+      ['python -c +1', 'python', '-c', 'login("hunter2")'], ['python -c +1', 'python', '-chunter2'], ['python - +1', 'python', '-', 'hunter2'],
+      ['python +2', 'python', '--hunter2', 'app.py'], ['python +2', 'python', '-khunter2', 'app.py'],
+      // what a launcher does with its arguments isn't known here, so only its own name is safe to show
+      ['env +4', 'env', 'PYSPARK_PYTHON=/usr/bin/python3', 'STRIPE_SK=hunter2live', 'python3', 'nest.py'],
+      ['uv +7', 'uv', 'run', '--python', 'python3.12', '--index', 'https://hunter2/python', 'python', 'app.py'],
+      ['nice +4', '/usr/bin/nice', '-n', '5', 'python3', 'hunter2.py'],
+      ['serve +3', './serve', '--interpreter', '/usr/bin/python3', 'hunter2'],
+      ['timeout +4', 'timeout', '--signal=hunter2', '9', 'python', 'app.py'],
+      ['pytest +2', 'pytest', '-k', 'hunter2'],
+      ['STRIPE_SK= +2', 'STRIPE_SK=a/hunter2', 'python3', 'app.py'],
+    ] as [string, ...string[]][]) expect([c, start(...c)]).toEqual([c, want]);
   });
+
+  it('shows a launched run by its launcher alone, in the page and the terminal', async () => {
+    const r = await tourOf({ ask: null, values: false, command: ['env', 'PYSPARK_PYTHON=/usr/bin/python3', 'STRIPE_SK=hunter2live', PY, 'app.py'] });
+    expect(r.html).toContain('<code class="cmd">env</code> <span class="rest">and 4 arguments, not shown</span>');
+    expect(r.html).toContain('<title>What does env run?');
+    expect(r.html + r.say.join(' ')).not.toMatch(/hunter2live|STRIPE_SK|PYSPARK/);
+  }, 30_000);
 
   it('writes recorded text into the page inert', () => {
     expect(shop.html).not.toContain('<script>window.__owned');

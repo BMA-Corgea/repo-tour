@@ -79,9 +79,11 @@ Each stop says which line called it, how deep it is and how it ended. A stop can
 was recorded. At most 14 are shown, and the page says how many it left out.
 
 By default nothing your program held in memory is kept: no argument, no return value, no error
-message. The page shows the command only up to its script. `--values` adds all of these. What looks
-like a secret by its name or its shape is then hidden, but **this may miss some, so look the page
-over before you share it**. Either way the page shows your source as it is, with anything typed into it.
+message. Of the command, the page shows only the program and, when that is Python, its script or module
+and the names of Python's own options. `--values` adds all of these. What looks like a secret by its
+name or its shape is then hidden, but **this may miss some, so look the page over before you share
+it**: in our check, 40 of 125 made-up secrets still showed. Either way the page shows your source as
+it is, with anything typed into it.
 
 With `--ask`, a model picks which recorded calls answer the question and writes the first sentence
 at each stop. It sees names and code that ran, never recorded values. It can only pick from the
@@ -91,7 +93,10 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
 - Python programs only, 3.9 or later. The recorder uses the standard library and adds nothing to
   the repository.
 - Values are shown for plain built-in types only, and cut short.
-- Lambdas, and generator expressions handed to other code, are counted but are never a stop.
+- Lambdas, and generator expressions handed to other code, are counted but are never a stop. Their total
+  can differ a little between Python versions, and once a run is past the number of calls kept.
+- A name your program makes while it runs, such as an exception class's or a compiled file's, counts as
+  a name, so it can be on the page and is not hidden.
 - It follows one process. It does not follow C code, the inside of other packages, or other
   programs the command starts.
 - Python hides from a recorder what runs while the recorder itself is at work. So a signal handler

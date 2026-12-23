@@ -13,7 +13,7 @@ import { chooseStops, type Chooser } from './runask.js';
 import { buildStops, checkPlan, countRun, planRun, PlanRefused, type RunCounts } from './runplan.js';
 import { decodeSource, readRun, recordRun, type Recording } from './runrecord.js';
 import { renderRunView } from './runview.js';
-import { shownCommand, startOfCommand } from './scrub.js';
+import { programOf, shownCommand, startOfCommand } from './scrub.js';
 
 export interface RunArgs { repo: string; ask: string | null; view: string | null; values: boolean; interpret: boolean; provider: string | null; model: string | null; command: string[] }
 
@@ -161,11 +161,11 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
   });
   const done = (page: string | null, say: string[]): RunTour => ({ code: out.code, page, say, stdout: out.stdout, stderr: out.stderr });
   try {
-    if (!out.started) return done(null, [`could not start ${o.command[0]}: ${out.code === 127 ? 'no such program' : out.error ?? 'it cannot be run'}`]);
+    if (!out.started) return done(null, [`could not start ${programOf(o.command)}: ${out.code === 127 ? 'no such program' : out.error ?? 'it cannot be run'}`]);
     const got = await readRun(out.dir);
     if ('none' in got) return done(null, whyNone(got.none, got.rec, root));
     const rec = got.rec;
-    const { text: command, hidden } = o.values ? { text: shownCommand(o.command, root), hidden: 0 } : startOfCommand(o.command, root);
+    const { text: command, hidden } = o.values ? { text: shownCommand(o.command, root), hidden: 0 } : startOfCommand(o.command);
     const question = o.ask ?? `What does ${command.length > 80 ? `${command.slice(0, 80)}\u2026` : command} run?`;
     let plan;
     try { plan = planRun(rec, question); } catch (err) {

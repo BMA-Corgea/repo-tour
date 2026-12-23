@@ -317,7 +317,7 @@ describe('a recording that is not whole says so', () => {
 });
 
 describe('nothing the program held in memory is kept unless --values asks for it', () => {
-  it('no argument, return, yielded value, file name or error message is in the page or in the recording', async () => {
+  it('no argument, return, yielded value, error message, or name of a file, host, program or database is in the page or in the recording', async () => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const off = await tour(py, 'unshown.py', ['mem-word', '--password', 'mem-flag'], undefined, ENV, false);
       expect([v, off.stops.map((s) => s.title)]).toEqual([v, ['main', 'argument', 'returned', 'steps', 'touched', 'fails']]);
@@ -331,7 +331,34 @@ describe('nothing the program held in memory is kept unless --values asks for it
       const on = await tour(py, 'unshown.py', ['mem-word']);
       for (const word of ['mem-arg', 'mem-return', 'mem-error', 'mem-word']) expect([v, word, on.html.includes(word)]).toEqual([v, word, true]);
       expect(on.html).not.toContain('mem-named');
+      const kept = await recorded(py, 'unshown.py');   // so the check above is of names the recorder really meets (3.9 gives a database's as bytes: never kept)
+      for (const word of ['mem-program', 'mem-host', ...(Number(v.split('.')[1]) >= 11 ? ['mem-base'] : [])]) expect([v, word, kept.includes(word)]).toEqual([v, word, true]);
       expect(on.html).toContain('this may miss some: look the page over before you share it');
+    }));
+  }, 60_000);
+});
+
+describe('a comprehension inside another one', () => {
+  it('lights its lines in the function that holds them all, and names that function as the caller', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'nested.py', [], undefined, ENV, false);
+      const src = fs.readFileSync(path.join(dir, 'edge', 'nested.py'), 'utf8').split('\n');
+      const inside: number[] = [];
+      for (const name of ['grid', 'total', 'mixed', 'deep']) {
+        const first = src.indexOf(`def ${name}(rows):`) + 1;
+        const inner = src.findIndex((l, i) => i > first && l.includes('cell(')) + 1;
+        inside.push(inner);
+        const s = t.by(name);
+        expect([v, name, s.lit.includes(inner)]).toEqual([v, name, true]);
+        expect([v, name, /(?:All \d+|Both) of its lines of code ran/.test(s.text)]).toEqual([v, name, true]);
+      }
+      expect([v, t.by('cell').text]).toEqual([v, expect.stringContaining(`grid called it from line ${inside[0]}.`)]);
+      expect([v, /lambda|unnamed function|calls? of/.exec(t.html.replace(/<script[\s\S]*?<\/script>/g, '') + JSON.stringify(t.stops.map((s) => [s.text, s.from_])))?.[0]]).toEqual([v, undefined]);
+      const rows = (await recorded(py, 'nested.py', false)).trim().split('\n').map((l) => JSON.parse(l) as unknown[]);
+      const calls = rows.filter((r) => r[0] === 'c');
+      const cell = rows.find((r) => r[0] === 'f' && r[3] === 'cell')![1];
+      expect([v, calls.length]).toEqual([v, 1 + 4 + 4 + 3 * 3 + 6]);   // the module, main, its four functions, cell
+      expect([v, [...new Set(calls.filter((r) => r[2] === cell).map((r) => r[4]))]]).toEqual([v, inside]);
     }));
   }, 60_000);
 });
