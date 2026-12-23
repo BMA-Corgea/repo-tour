@@ -27,11 +27,12 @@ export const SHORT_WIDTH = 540;           // CSS px, recorded at 2x: 1080 x 1920
 export const SHORT_MAX_S = 60;
 
 export interface ShortRange { from: number; to: number; expect: string[] }
+export interface ShortCode { file: string; ranges: ShortRange[] }
 export interface ShortBeat { say: string; show?: string }
 export interface ShortPlan {
   format: string;
   repo: { name: string; path: string; commit: string; tag?: string; version: string; license: { name: string; file: string; expect: string } };
-  code: { file: string; ranges: ShortRange[] };
+  code: ShortCode;
   voice?: { voice?: string; speed?: number; gap?: number; names?: Record<string, string[]> };
   facts?: string;
   beats: ShortBeat[];
@@ -55,6 +56,38 @@ const refuse = (msg: string): never => { throw new ClipRefusal(msg); };
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
 
+function checkRanges(ranges: unknown[]): void {
+  let last = 0;
+  for (const r of ranges) {
+    if (!isObj(r) || !Number.isInteger(r.from) || !Number.isInteger(r.to)) return refuse('each of "code.ranges" needs "from" and "to", whole line numbers');
+    const from = r.from as number, to = r.to as number;
+    if (from <= last || to < from) return refuse(`code.ranges ${from} to ${to}: ranges run forwards and don't overlap`);
+    if (!Array.isArray(r.expect) || r.expect.length !== to - from + 1 || !r.expect.every((l) => typeof l === 'string')) {
+      return refuse(`code.ranges ${from} to ${to}: "expect" must hold those ${to - from + 1} lines`);
+    }
+    last = to;
+  }
+}
+
+/**
+ * A picture of a recorded run (T-115): each stop brings its own code, and what ran is never the plan's word. The lines
+ * that ran, the calls and the commit they were recorded at must be `"@name"`, from the facts.
+ */
+function checkRan(act: Record<string, unknown>): void {
+  const measured = (o: Record<string, unknown>, k: string, what: string): void => {
+    if (typeof o[k] !== 'string' || !(o[k] as string).startsWith('@')) refuse(`${what}: "${k}" must come from the recording, as "@name" in the facts`);
+  };
+  for (const k of ['commit', 'command', 'calls', 'way', 'network']) measured(act, k, 'act "ran"');
+  if (!Array.isArray(act.stops) || !act.stops.length) return refuse('act "ran" needs its "stops"');
+  for (const s of act.stops as unknown[]) {
+    if (!isObj(s) || !Number.isInteger(s.beat)) return refuse('each stop of act "ran" needs the "beat" it comes in');
+    const code = s.code;
+    if (!isObj(code) || !isText(code.file) || !Array.isArray(code.ranges) || !code.ranges.length) return refuse('each stop of act "ran" needs "code" with a "file" and its "ranges"');
+    checkRanges(code.ranges);
+    for (const k of ['ran', 'path', 'from']) measured(s, k, 'a stop of act "ran"');
+  }
+}
+
 /** The plan's shape, checked field by field, so a slip is one line that names the field. */
 export function parsePlan(text: string): ShortPlan {
   let p: unknown;
@@ -69,16 +102,7 @@ export function parsePlan(text: string): ShortPlan {
     refuse('"repo.license" needs "name", "file" and "expect" (words the license file holds)');
   }
   if (!isObj(code) || !isText(code.file) || !Array.isArray(code.ranges) || !code.ranges.length) return refuse('the plan has no "code" with a "file" and its "ranges"');
-  let last = 0;
-  for (const r of code.ranges as unknown[]) {
-    if (!isObj(r) || !Number.isInteger(r.from) || !Number.isInteger(r.to)) return refuse('each of "code.ranges" needs "from" and "to", whole line numbers');
-    const from = r.from as number, to = r.to as number;
-    if (from <= last || to < from) return refuse(`code.ranges ${from} to ${to}: ranges run forwards and don't overlap`);
-    if (!Array.isArray(r.expect) || r.expect.length !== to - from + 1 || !r.expect.every((l) => typeof l === 'string')) {
-      return refuse(`code.ranges ${from} to ${to}: "expect" must hold those ${to - from + 1} lines`);
-    }
-    last = to;
-  }
+  checkRanges(code.ranges);
   if (!Array.isArray(beats) || !beats.length || !beats.every((b) => isObj(b) && isText(b.say) && (b.show === undefined || typeof b.show === 'string'))) {
     return refuse('the plan needs "beats", each with "say" (and "show", when the caption reads differently)');
   }
@@ -89,6 +113,7 @@ export function parsePlan(text: string): ShortPlan {
     const [first, end] = a.beats as [number, number];
     if (first !== next || !Number.isInteger(end) || end < first) return refuse(`act "${inert(a.kind)}": its beats must start at ${next}, where the act before it ends`);
     next = end + 1;
+    if (a.kind === 'ran') checkRan(a);
   }
   if (next !== beats.length + 1) return refuse(`the acts cover beats 1 to ${next - 1}, and the plan has ${beats.length}`);
   return p as unknown as ShortPlan;
@@ -105,7 +130,7 @@ function git(repo: string, args: string[]): string | null {
  * file isn't there, when the tag names another commit, when the license file lacks the words expected of it, or when
  * any line differs from what the plan expects.
  */
-export function readCode(plan: ShortPlan, repoDir: string): ShortLine[][] {
+export function readCode(plan: ShortPlan, repoDir: string, code: ShortCode = plan.code): ShortLine[][] {
   const { commit, tag, license } = plan.repo, at = commit.slice(0, 7);
   if (git(repoDir, ['cat-file', '-e', `${commit}^{commit}`]) === null) refuse(`${inert(repoDir)} has no commit ${at}`);
   if (tag !== undefined) {
@@ -114,11 +139,11 @@ export function readCode(plan: ShortPlan, repoDir: string): ShortLine[][] {
   }
   const show = (file: string): string => git(repoDir, ['cat-file', 'blob', `${commit}:${file}`]) ?? refuse(`${inert(file)} is not a file at commit ${at}`);
   if (!show(license.file).includes(license.expect)) refuse(`${inert(license.file)} at ${at} doesn't say "${inert(license.expect)}", so the license can't be shown as ${inert(license.name)}`);
-  const lines = show(plan.code.file).split(/\r?\n/);
-  return plan.code.ranges.map((r) => r.expect.map((want, i) => {
+  const lines = show(code.file).split(/\r?\n/);
+  return code.ranges.map((r) => r.expect.map((want, i) => {
     const n = r.from + i, is = lines[n - 1];
     if (is !== want) {
-      refuse(`${inert(plan.code.file)} line ${n} at ${at} is not what the plan expects\n  the plan: ${inert(want)}\n  the file: ${is === undefined ? '(no such line)' : inert(is)}`);
+      refuse(`${inert(code.file)} line ${n} at ${at} is not what the plan expects\n  the plan: ${inert(want)}\n  the file: ${is === undefined ? '(no such line)' : inert(is)}`);
     }
     return { n, text: is! };
   }));
@@ -167,10 +192,20 @@ export function prepareShort(planFile: string): PreparedShort {
   if (plan.facts !== undefined) {
     try { facts = JSON.parse(fs.readFileSync(path.resolve(beside, plan.facts), 'utf8')); } catch { refuse(`cannot read the plan's facts, ${inert(String(plan.facts))}`); }
   }
+  const acts = fillFacts(plan.acts, facts) as ShortPlan['acts'];
+  for (const act of acts) {
+    if (act.kind !== 'ran') continue;
+    if (act.commit !== plan.repo.commit) refuse(`the run was recorded at ${inert(String(act.commit)).slice(0, 7)}, and the plan pins ${plan.repo.commit.slice(0, 7)}`);
+    for (const s of act.stops as Record<string, unknown>[]) {
+      const { file } = s.code as ShortCode, lines = readCode(plan, path.resolve(beside, plan.repo.path), s.code as ShortCode);
+      if (!Array.isArray(s.ran) || !s.ran.every(Number.isInteger)) refuse(`${inert(file)}: the facts must list the lines that ran, as whole numbers`);
+      s.file = file; s.code = lines;
+    }
+  }
   const v = plan.voice ?? {};
   return {
     name: plan.repo.name, version: plan.repo.version, commit: plan.repo.commit, license: plan.repo.license.name, file: plan.code.file, code,
-    acts: fillFacts(plan.acts, facts) as ShortPlan['acts'],
+    acts,
     captions: captionsOf(plan.beats),
     script: {
       voice: v.voice ?? 'am_michael', speed: v.speed ?? 1, gap: v.gap ?? 0.45,
