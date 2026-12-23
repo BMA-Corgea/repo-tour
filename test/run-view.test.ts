@@ -143,3 +143,128 @@ describe('the page of a run', () => {
     await page.context().close();
   }, 60_000);
 });
+
+/** The two phones the page is held to. */
+const PHONES: [number, number][] = [[390, 844], [349, 700]];
+const SKINS = ['system', 'dark', 'gunmetal', 'titanium', 'classic', 'jrpg'];
+interface Look { name: boolean; first: boolean; last: boolean; span: number; low: string[]; small: string[]; wide: number[]; folds: number; tags: number }
+
+describe('the page of a run, on a phone', () => {
+  let tall = '';
+  const looks: { at: string; n: number; height: number; look: Look }[] = [];
+  const errors: string[] = [];
+
+  /** What a reader has in front of them at a stop, and every size on the page in every skin. */
+  const look = (p: Page): Promise<Look> => p.evaluate((skins) => {
+    const pane = document.getElementById('code')!.getBoundingClientRect();
+    /** The whole height of it is on the screen, with nothing fixed over it. */
+    const clear = (e: Element): boolean => {
+      const r = e.getBoundingClientRect(), x = Math.max(r.left, pane.left) + 20;
+      return r.height > 0 && [r.top + 1.5, r.bottom - 1.5].every((y) => { const t = document.elementFromPoint(x, y); return !!t && e.contains(t); });
+    };
+    const hits = [...document.querySelectorAll('#code tr.hit')], end = hits.at(-1)!;
+    const shown = (e: Element): boolean => e.getClientRects().length > 0;
+    const seen = { name: clear(document.getElementById('gtitle')!), first: clear(hits[0]), last: clear(end), span: end.getBoundingClientRect().bottom - hits[0].getBoundingClientRect().top };
+    const was = window.scrollY;
+    window.scrollTo(500, was);
+    const wide = [window.scrollX, document.documentElement.scrollWidth - innerWidth, document.body.scrollWidth - innerWidth];
+    window.scrollTo(0, was);
+    const controls = [...document.querySelectorAll<HTMLElement>('button, select, a[href], input, summary, [role="button"]')].filter(shown);
+    const texts = new Set<Element>(), w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) {
+      const e = w.currentNode.parentElement!;
+      if (w.currentNode.textContent!.trim() && !e.closest('script, style, option') && shown(e)) texts.add(e);
+    }
+    controls.filter((e) => e.matches('select')).forEach((e) => texts.add(e));
+    const low = new Set<string>(), small = new Set<string>(), what = (e: Element): string => e.id || e.className || `${e.parentElement!.id || e.parentElement!.className} ${e.tagName}`;
+    for (const skin of skins) {
+      document.documentElement.setAttribute('data-theme', skin);
+      for (const e of controls) { const h = e.getBoundingClientRect().height; if (h < 43.99) low.add(`${skin}: ${what(e)} ${h.toFixed(1)}`); }
+      for (const e of texts) { const px = parseFloat(getComputedStyle(e).fontSize); if (px < 13) small.add(`${skin}: ${what(e)} ${px}`); }
+    }
+    document.documentElement.removeAttribute('data-theme');
+    return { ...seen, low: [...low], small: [...small], wide, folds: document.querySelectorAll('tr.fold button').length, tags: document.querySelectorAll('button.tag').length };
+  }, SKINS);
+
+  beforeAll(async () => {
+    // a program with what is hard on a small screen: long functions, long names, and notes that fold
+    const repo = path.join(dir, 'a_repository_whose_name_is_one_long_word_without_any_break');
+    fs.mkdirSync(repo);
+    const adds = (n: number): string[] => Array.from({ length: n }, (_, k) => `    total = total + rows[${k % 3}] * ${k}`);
+    fs.writeFileSync(path.join(repo, 'ledger_of_everything_that_was_ever_sold_here.py'), [
+      'def opening(rows):', '    """Open the ledger.', ...Array.from({ length: 12 }, (_, k) => `    Note ${k}.`), '    """', '    total = small(rows)', '    total += fits(rows)', '    total += taller(rows)',
+      '    return total + one_function_name_that_goes_on_and_on_past_the_side_of_any_phone(rows)', '',
+      'def small(rows):', '    return len(rows)', '',
+      'def fits(rows):', '    total = 0', ...adds(24), '    return total', '',
+      'def taller(rows):', '    total = 0', ...adds(60), '    return total', '',
+      'def one_function_name_that_goes_on_and_on_past_the_side_of_any_phone(rows):', '    return rows[0]', '',
+    ].join('\n'));
+    fs.writeFileSync(path.join(repo, 'app.py'), 'from ledger_of_everything_that_was_ever_sold_here import opening\nopening([1, 2, 3])\n');
+    tall = path.join(dir, 'tall.html');
+    await runTour({ repo, cwd: repo, ask: 'What runs?', view: tall, values: true, stdio: 'pipe', command: ['python3', 'app.py'] });
+    // every stop of both pages on both phones, each reached with Next, from wherever the reader had scrolled to
+    await Promise.all(PHONES.flatMap(([w, h]) => [file, tall].map(async (view) => {
+      const { page, errors: e } = await open(w, h, true);
+      await page.goto(pathToFileURL(view).href);
+      for (let n = 0; ; n++) {
+        looks.push({ at: `${w} x ${h}, ${path.basename(view)}, ${await title(page)}`, n, height: h, look: await look(page) });
+        if (await page.locator('#gnext').isDisabled()) break;
+        await page.evaluate((y) => window.scrollTo(0, y), [0, 100_000, 400][n % 3]);
+        await page.click('#gnext');
+      }
+      errors.push(...e);
+      await page.context().close();
+    })));
+  }, 120_000);
+
+  it('shows the name of the stop and its lit lines after each Next, wherever the reader had scrolled', () => {
+    const after = looks.filter((l) => l.n > 0);
+    expect(after.filter((l) => !l.look.name || !l.look.first).map((l) => l.at)).toEqual([]);
+    // 140 px of a screen are the name and the two buttons; the rest can be lit lines
+    const fit = after.filter((l) => l.look.span <= l.height - 140);
+    expect(fit.filter((l) => !l.look.last).map((l) => `${l.at}: ${l.look.span} px`)).toEqual([]);
+    expect(fit.filter((l) => l.look.span > 500).map((l) => l.at)).toHaveLength(2);
+    expect(after.length - fit.length).toBe(2);
+    expect(errors).toEqual([]);
+  });
+
+  it('shows them after a Next that moves, and after a press in the list', async () => {
+    const { page } = await open(349, 700);
+    await page.goto(pathToFileURL(tall).href);
+    for (const press of ['#gnext', '#gnext', '#path button:nth-child(2)', '#gnext', '#gback']) {
+      await page.click(press);
+      await page.waitForFunction(() => !(window as unknown as { __tour: { moving(): boolean } }).__tour.moving());
+      expect(await look(page), `${press} to ${await title(page)}`).toMatchObject({ name: true, first: true, last: true });
+    }
+    await page.context().close();
+  }, 60_000);
+
+  it('has no control under 44 px high', () => {
+    expect([...new Set(looks.flatMap((l) => l.look.low))]).toEqual([]);
+    expect(looks.some((l) => l.look.folds > 0) && looks.some((l) => l.look.tags > 0)).toBe(true);
+  });
+
+  it('has no text under 13 px', () => {
+    expect([...new Set(looks.flatMap((l) => l.look.small))]).toEqual([]);
+  });
+
+  it('starts with a button that does something in sight', async () => {
+    for (const [w, h] of PHONES) for (const view of [file, tall]) {
+      const { page } = await open(w, h, true);
+      await page.goto(pathToFileURL(view).href);
+      // the first in the page's order, which is the order a keyboard and a screen reader meet them in
+      const first = page.locator('button:visible:enabled').first();
+      const at = `${w} x ${h}, ${path.basename(view)}: ${await first.textContent()}`;
+      expect((await first.boundingBox())!.y, at).toBeLessThan(h);
+      const words = (): Promise<string> => page.evaluate(() => (document.getElementById('stage') as HTMLElement).innerText);
+      const was = await words();
+      await first.click();
+      expect(await words(), at).not.toBe(was);
+      await page.context().close();
+    }
+  }, 60_000);
+
+  it('never scrolls sideways', () => {
+    expect(looks.filter((l) => l.look.wide.some((x) => x !== 0)).map((l) => `${l.at}: ${l.look.wide}`)).toEqual([]);
+  });
+});
