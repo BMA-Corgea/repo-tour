@@ -88,12 +88,12 @@
         for (let x = 30; x < W - 30; x += 12) box(x, ty + 7, 6, 2, 1, { fill: C.dim, a });
         ty += 16; continue;
       }
-      if (r.n !== null) say(String(r.n), 52, ty + 20, { px: 14, fam: MONO, fill: C.dim, a, align: 'right', small: true });
       const on = run ? run.ran(r.line) : 1;
       if (run && on > 0) {
         box(18, ty, (W - 36) * on, CODE.lh, 0, { fill: '#2a2410', a }); box(18, ty, 4, CODE.lh, 0, { fill: C.gold, a: a * on });
         if (run.now === r.line) box(18, ty, W - 36, CODE.lh, 0, { fill: C.gold, a: a * 0.16 });
       }
+      if (r.n !== null) say(String(r.n), 52, ty + 20, { px: 14, fam: MONO, fill: run && on > 0.5 ? C.soft : C.dim, a, align: 'right', small: true });
       for (let i = 0; i < r.text.length;) {                          // runs of one colour
         const col = lit(r.line, r.at + i); let j = i + 1;
         while (j < r.text.length && lit(r.line, r.at + j) === col) j++;
@@ -523,7 +523,7 @@
         squares(y + h + 146, shown, a);
       };
       const guess = (t) => {                                          // reading: every way on is a guess
-        const a = pop(t, B[1] - 0.05, ran0); if (a <= 0) return;
+        const a = pop(t, B[1] - 0.05, ran0 + 0.2); if (a <= 0) return;
         box(150, 140, 180, 44, 10, { fill: C.card, stroke: C.gold, a }); say(cards[0].path[0], 240, 169, { px: 21, fam: MONO, a, align: 'center' });
         for (let r = 0; r < 3; r++) for (let c = 0; c <= r + 1; c++) {
           const k = ramp(t, B[1] + 0.25 + r * 0.45 + c * 0.1, 0.35), x = 240 + (c - (r + 1) / 2) * 104, y = 236 + r * 100, sway = Math.sin(t * 3 + r * 2 + c) * 4;
@@ -550,9 +550,10 @@
         say(name, 20, 154, { px: 27, fam: MONO, wt: 700, fill: C.gold, a });
         say(up ? `called by ${up}, line ${c.called.line}` : `called from ${c.called.file}, line ${c.called.line}`, 20, 182, { px: 17, fill: C.soft, a });
         const shade = (line) => { const on = c.on(line); return on === null ? 0 : ramp(t, on, 0.3, out); };
-        // the reader's place goes down the lines that ran, over and over, and never rests on one that didn't
-        const pass = 1.3, now = t < c.done ? null : c.lit[Math.floor(clamp(((t - c.done) % pass) / pass, 0, 0.999) * c.lit.length)];
-        codeCard(y, a, () => null, c.rows, { ran: shade, now, beat: t < c.done ? 0 : ((t - c.done) % pass) / pass });
+        // the reader's place goes down the lines that ran, over and over, and never rests on one that didn't;
+        // where the call goes out to the network, it stays on that line
+        const leaves = network && c.lit.includes(network.line), pass = 1.3, now = t < c.done ? null : leaves ? network.line : c.lit[Math.floor(clamp(((t - c.done) % pass) / pass, 0, 0.999) * c.lit.length)];
+        codeCard(y, a, () => null, c.rows, { ran: shade, now });
         const foot = y + c.h + 26, dims = c.rows.some((r) => !r.gap && r.text.trim() && c.on(r.line) === null);
         box(20, foot - 13, 15, 15, 3, { fill: C.gold, a }); say('ran', 42, foot, { px: 17, a });
         if (dims) { box(92, foot - 13, 15, 15, 3, { fill: C.dim, a }); say("didn't run", 114, foot, { px: 17, fill: C.soft, a }); }
