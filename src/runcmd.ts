@@ -8,12 +8,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inert } from './inert.js';
+import { providerById, resolveChoice, runLlm } from './llm.js';
+import { chooseStops, type Chooser } from './runask.js';
 import { buildStops, checkPlan, countRun, planRun, PlanRefused } from './runplan.js';
 import { decodeSource, readRun, recordRun, type Recording } from './runrecord.js';
 import { renderRunView } from './runview.js';
 import { shownCommand } from './scrub.js';
 
-export interface RunArgs { repo: string; ask: string | null; view: string | null; values: boolean; command: string[] }
+export interface RunArgs { repo: string; ask: string | null; view: string | null; values: boolean; interpret: boolean; provider: string | null; model: string | null; command: string[] }
 
 /** A command line that cannot be run; its message is for the person who typed it. */
 export class RunUsage extends Error {}
@@ -23,7 +25,7 @@ export class RunUsage extends Error {}
  * put values on the page that the person meant to keep off it.
  */
 export function parseRun(rest: string[]): RunArgs {
-  const args: RunArgs = { repo: '.', ask: null, view: null, values: true, command: [] };
+  const args: RunArgs = { repo: '.', ask: null, view: null, values: true, interpret: true, provider: null, model: null, command: [] };
   const dashes = rest.indexOf('--');
   if (dashes === -1 || dashes === rest.length - 1) throw new RunUsage('put the command to run after --, for example: repo-tour run . -- python app.py');
   args.command = rest.slice(dashes + 1);
@@ -32,15 +34,19 @@ export function parseRun(rest: string[]): RunArgs {
   for (let i = 0; i < options.length; i++) {
     const a = options[i]!;
     const [, name, joined] = /^(--[a-z-]+)=([\s\S]*)$/.exec(a) ?? [null, a, undefined];
-    if (name === '--ask' || name === '--view') {
+    if (name === '--ask' || name === '--view' || name === '--provider' || name === '--model') {
       const v = joined ?? options[++i];
-      if (v === undefined || v.trim() === '') throw new RunUsage(name === '--ask' ? '--ask needs a question' : '--view needs a file');
-      if (name === '--ask') args.ask = v.replace(/\s+/g, ' ').trim(); else args.view = v;
+      if (v === undefined || v.trim() === '') throw new RunUsage(`${name} needs a ${{ '--ask': 'question', '--view': 'file', '--provider': 'provider', '--model': 'model' }[name]}`);
+      if (name === '--ask') args.ask = v.replace(/\s+/g, ' ').trim(); else if (name === '--view') args.view = v; else if (name === '--provider') args.provider = v; else args.model = v;
     } else if (a === '--no-values') args.values = false;
+    else if (a === '--no-interpret') args.interpret = false;
     else if (a.startsWith('-')) throw new RunUsage(`there is no option ${a}`);
     else if (++repos > 1) throw new RunUsage(`one repository at a time: ${args.repo} and ${a}`);
     else args.repo = a;
   }
+  const by = providerById(args.provider ?? resolveChoice(null).provider);
+  if (!by) throw new RunUsage(`there is no provider ${args.provider}; \`repo-tour providers\` lists them`);
+  if (args.model !== null && !by.models.includes(args.model)) throw new RunUsage(`${by.id} has no model ${args.model}; it has ${by.models.join(', ')}`);
   return args;
 }
 
@@ -53,7 +59,10 @@ export interface RunTour {
   /** what the program printed, when it was asked for */
   stdout: string; stderr: string;
 }
-export interface RunTourOptions extends RunArgs {
+export interface RunTourOptions extends Omit<RunArgs, 'interpret' | 'provider' | 'model'> {
+  /** the model that chooses the stops when there is a question; without one the rule does */
+  choose?: Chooser | null;
+  onAsking?: (provider: string) => void;
   cwd?: string; env?: NodeJS.ProcessEnv; stdio?: 'inherit' | 'pipe';
   /** where a page goes when `view` is null */
   pages?: string;
@@ -151,8 +160,23 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
       if (err instanceof PlanRefused) return done(null, whyNone('no-calls', rec, root));
       throw err;
     }
+    const by = o.ask !== null && o.choose ? o.choose : null;
+    let words: Map<number, string> | undefined;
+    const model: string[] = [];
+    const heard: string[] = [];
+    if (by) {
+      o.onAsking?.(by.choice.provider);
+      try {
+        const got = await chooseStops(rec, question, by, root);
+        plan = got.plan;
+        words = got.said;
+        if (got.said.size) model.push(`The model also wrote the first sentence at ${got.said.size} of the ${plan.calls.length} stops. A sentence that names a function, file or value its stop does not show is not used${got.refused.length ? `; ${got.refused.length === 1 ? 'one was' : `${got.refused.length} were`} left out` : ''}. The rest of the words come from the recording.`);
+      } catch (err) {
+        heard.push(`${by.choice.provider} did not choose the stops (${(err as Error).message.split('\n')[0]!.slice(0, 160)}), so the usual rule did.`);
+      }
+    }
     checkPlan(plan, rec);
-    const stops = buildStops(rec, plan);
+    const stops = buildStops(rec, plan, words);
     const counts = countRun(rec, plan);
     const paths = [...new Set(stops.map((s) => s.file))];
     let dirty = false;
@@ -170,7 +194,7 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
     const html = renderRunView({
       question, repo: path.basename(root), command, exitCode: out.code, commit, dirty, recordedAt: at, python: rec.python,
       stops, rule: plan.rule, counts, files, code: stops.map((s) => rec.funcs[byCall.get(s.call)!.func]!.codeLines),
-      notes: notesOf(rec, o.values, counts.importing),
+      notes: [...model, ...notesOf(rec, o.values, counts.importing)],
     });
     const page = pageFile(o, root, at);
     try {
@@ -180,7 +204,7 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
       return done(null, [`No tour: the page could not be written to ${page} (${(err as Error).message}).`]);
     }
     const left = counts.left === 0 ? '' : `; ${counts.left.toLocaleString('en-US')} of ${counts.calls.toLocaleString('en-US')} calls left out`;
-    return done(page, [`${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}, each a call that ran${left}.`, page]);
+    return done(page, [...heard, `${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}, each a call that ran${left}.`, page]);
   } finally {
     fs.rmSync(out.dir, { recursive: true, force: true });
   }
@@ -197,7 +221,10 @@ export async function runCommand(rest: string[]): Promise<number> {
   let tour: RunTour;
   try {
     args = parseRun(rest);
-    tour = await runTour(args);
+    tour = await runTour({
+      ...args, choose: args.interpret ? { choice: resolveChoice({ provider: args.provider ?? undefined, model: args.model ?? undefined }), run: runLlm } : null,
+      onAsking: (who) => say(`asking ${who} which of the calls answer the question (--no-interpret skips this)`),
+    });
   } catch (err) {
     if (!(err instanceof RunUsage)) throw err;
     say(err.message);

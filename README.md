@@ -78,6 +78,11 @@ that walks through them in the order they ran. Lines that ran are bright and the
 Each stop says which line called it, how deep it is, and what it was given and returned. A stop
 can only be a call that was recorded. At most 14 are shown, and the page says how many it left out.
 
+With `--ask`, a model picks which recorded calls answer the question and writes the first sentence
+at each stop. It sees names and code that ran, never recorded values. It can only pick from the
+list, and a sentence that names something its stop does not show is thrown away. `--no-interpret`
+skips the model and picks by a fixed rule; `--provider` and `--model` choose another one.
+
 - Python programs only, 3.9 or later. The recorder uses the standard library and adds nothing to
   the repository.
 - Values are shown for plain built-in types only, cut short, and hidden when the name looks like a

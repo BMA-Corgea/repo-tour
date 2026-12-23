@@ -42,6 +42,8 @@ export interface RunStop {
   /** functions of other packages it called itself */
   outs: Outside[];
   thread: number;
+  /** the docstring's first sentence, or '' */
+  doc: string;
   text: string;
 }
 
@@ -101,6 +103,14 @@ function startOf(rec: Recording, calls: RunCall[], question: string): RunCall | 
 
 /** Choose the stops by the one rule the page states. */
 export function planRun(rec: Recording, question: string): RunPlan {
+  const { calls, rule } = chart(rec, question);
+  return { calls, rule };
+}
+
+/** One call for each function that ran, the rule's own stops first, then the nearest its path. */
+export function offersOf(rec: Recording, question: string): number[] { return chart(rec, question).offers; }
+
+function chart(rec: Recording, question: string): RunPlan & { offers: number[] } {
   const byId = new Map(rec.calls.map((c) => [c.id, c]));
   const all = rec.calls.filter((c) => isFunction(fn(rec, c).kind));
   if (all.length === 0) throw new PlanRefused('no function of the repository ran');
@@ -178,7 +188,8 @@ export function planRun(rec: Recording, question: string): RunPlan {
     const was = first.get(c.func);
     if (!was || far.get(c.id)! < far.get(was.id)!) first.set(c.func, c);
   }
-  for (const c of [...first.values()].sort((a, b) => far.get(a.id)! - far.get(b.id)! || byLines(a, b))) {
+  const near = [...first.values()].sort((a, b) => far.get(a.id)! - far.get(b.id)! || byLines(a, b));
+  for (const c of near) {
     if (picked.size < MAX_STOPS && !picked.has(c.func)) picked.set(c.func, c);
   }
 
@@ -188,7 +199,9 @@ export function planRun(rec: Recording, question: string): RunPlan {
   const rule = goal && spine.length > 1
     ? `The stops follow the calls from ${from} to ${goal}, then add the calls nearest that path, longest first, one for each function and ${MAX_STOPS} at most.`
     : `The stops start at ${from}, then add the calls nearest it, longest first, one for each function and ${MAX_STOPS} at most.`;
-  return { calls: [...picked.values()].map((c) => c.id).sort((a, b) => a - b), rule };
+  const offered = new Map(picked);
+  for (const c of [...near, ...scope, ...(running.length ? running : all)]) if (!offered.has(c.func)) offered.set(c.func, c);
+  return { calls: [...picked.values()].map((c) => c.id).sort((a, b) => a - b), rule, offers: [...offered.values()].map((c) => c.id) };
 }
 
 const times = (n: number): string => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n.toLocaleString('en-US')} times`);
@@ -196,7 +209,7 @@ const times = (n: number): string => (n === 1 ? 'once' : n === 2 ? 'twice' : `${
 /** A docstring's first sentence, as plain words. */
 function firstSentence(doc: string | null): string {
   if (!doc) return '';
-  const flat = doc.replace(/:[a-z:]+[:;]`~?([^`<]*?)(?:\s*<[^`>]*>)?`/g, '$1').replace(/``?([^`]+)``?/g, '$1').replace(/\s+/g, ' ').trim();
+  const flat = doc.replace(/:[a-z:]+[:;]`[~.!]*([^`<]*?)(?:\s*<[^`>]*>)?`/g, '$1').replace(/``?([^`]+)``?/g, '$1').replace(/\s+/g, ' ').trim();
   if (/^[:@>.]/.test(flat)) return '';
   const end = flat.search(/[.!?](?:\s|$)/);
   const s = end === -1 ? flat : flat.slice(0, end + 1);
@@ -219,9 +232,15 @@ export function outsideName(v: { module: string; file: string }): string {
 }
 const opening = (s: string): string => s.replace(/^generated code$/, 'Generated code');
 
-/** Build every stop of a plan from the recording. The plan is checked first; nothing here can add a call. */
-export function buildStops(rec: Recording, plan: RunPlan): RunStop[] {
+/** Build every stop of a plan from the recording. The plan is checked first; nothing here can add a call.
+ * `words`: a sentence for a call, already checked against it, to open with instead of the docstring's. */
+export function buildStops(rec: Recording, plan: RunPlan, words?: Map<number, string>): RunStop[] {
   checkPlan(plan, rec);
+  return describeCalls(rec, plan.calls, words);
+}
+
+/** What the recording holds about some of its calls, each in the form of a stop. */
+export function describeCalls(rec: Recording, ids: number[], words?: Map<number, string>): RunStop[] {
   const byId = new Map(rec.calls.map((c) => [c.id, c]));
   const counts = new Map<number, number>();
   const order = new Map<number, number>();
@@ -236,7 +255,7 @@ export function buildStops(rec: Recording, plan: RunPlan): RunStop[] {
     if (!l) { l = sourceLines(rec.files[file]?.text ?? ''); texts.set(file, l); }
     return l;
   };
-  return plan.calls.map((id) => {
+  return ids.map((id) => {
     const c = byId.get(id)!;
     const f = fn(rec, c);
     const file = rec.files[f.file]!;
@@ -258,7 +277,8 @@ export function buildStops(rec: Recording, plan: RunPlan): RunStop[] {
     const title = calledName(f);
     const said: string[] = [];
     const doc = firstSentence(f.doc);
-    if (doc) said.push(doc);
+    const lead = words?.get(id) ?? doc;
+    if (lead) said.push(lead);
     if (caller) said.push(c.via ? `${opening(outsideName(c.via))} called it, below ${caller.name}.` : `${caller.name} called it from line ${caller.line}.`);
     else said.push(c.via ? `${opening(outsideName(c.via))} called it${c.via.module === '__main__' ? ` from line ${c.via.line}` : ''}.` : 'The command called it.');
     const touch = c.touches[0];
@@ -271,7 +291,7 @@ export function buildStops(rec: Recording, plan: RunPlan): RunStop[] {
     return {
       call: id, title, id: `${file.path}::${f.qual}`, file: file.path,
       from: f.firstLine, def: f.defLine, to: f.endLine, parent: c.parent, lit: c.lines, codeLines: code.size, depth: c.depth, caller, via: c.via, path: above,
-      values: c.values ?? [], outcome, times: n, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, text: said.join(' '),
+      values: c.values ?? [], outcome, times: n, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, text: said.join(' '),
     };
   });
 }

@@ -310,7 +310,7 @@ describe('when there is nothing to tour it says why', () => {
     expect(() => parseRun(['.', '--ask', 'q'])).toThrow(RunUsage);
     expect(() => parseRun(['.', '--no-value', '--', 'x'])).toThrow('there is no option --no-value');
     expect(() => parseRun(['a', 'b', '--', 'x'])).toThrow('one repository at a time');
-    expect(parseRun(['r', '--ask', 'why?', '--', 'python', '--ask', '--help'])).toEqual({ repo: 'r', ask: 'why?', view: null, values: true, command: ['python', '--ask', '--help'] });
+    expect(parseRun(['r', '--ask', 'why?', '--', 'python', '--ask', '--help'])).toEqual({ repo: 'r', ask: 'why?', view: null, values: true, interpret: true, provider: null, model: null, command: ['python', '--ask', '--help'] });
   });
 });
 
