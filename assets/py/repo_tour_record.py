@@ -7,7 +7,8 @@ library of Python 3.9 or later, and writes to its own folder only.
 
 What it writes, one JSON list per line, to run-<pid>.jsonl:
   ["h", version, python, pid]                            the start
-  ["s", file, path, source]                              a file of the repository, base64 of its bytes when it first ran
+  ["s", file, path, source]                              a file of the repository, base64 of its bytes when it first ran;
+                                                         again, with a new number, if it was reloaded and had changed
   ["f", func, file, name, first line, kind, code lines, docstring's first paragraph]  kind: d def, g generator, a async, l lambda or loose generator
                                                          expression, c class body, m module, M the main module
   ["c", call, func, parent, line, outside, thread, values]
@@ -16,17 +17,28 @@ What it writes, one JSON list per line, to run-<pid>.jsonl:
   ["t", call, kind, what, line]
       a call, or something it called, opened a network connection, a process or a database (Python's audit events).
   ["e", call, how, line, value, lines, inner lines, resumes, outs]
-      a call ended. how: r returned, x raised, o still open when the recording ended. outs: the functions outside the
-      repository it called itself, as [line, module, function, is it the standard library].
+      a call ended. how: r returned, x raised, o still open when the recording ended, u it ended at Python's recursion
+      limit, where there was no room to look. outs: the functions outside the repository it called itself, as [line,
+      module, function, is it the standard library].
+  ["l"]                                                  the limit on calls was reached: later ones are only counted
+  ["n", func, count]                                     how often a function ran in all, when that limit was reached
   ["z", calls, notes, modules]                           the end; a recording without it was cut off
 
 Rules it keeps, because the program must not notice it:
   - it never calls a method of the program's own objects: a value is shown only if its type is exactly a built-in one;
   - it keeps no reference to a frame or a value, so nothing lives longer than it would have;
   - the trace functions catch no exception they did not expect: one raised there by a signal handler is the program's;
-  - every function it uses was bound before the program started, so a program that patches os or open cannot reach it.
+  - every function it uses was bound before the program started, so a program that patches os or open cannot reach it;
+  - the modules it loaded are its own copies: the program imports its own, which may be a json.py beside it;
+  - before Python 3.13 a trace function that returns puts back the variables it was shown, so where closures share one it
+    looks again as its very last act. Without that, two threads that share a counter would lose counts.
+What a program can still notice: an audit hook of its own sees this file's opens, and Python 3.9 and 3.10 keep a deleted
+argument until the next line, as they do under any trace function. If a signal handler raises while a trace function
+runs, Python stops all tracing (the page says so), and 3.9 then names the last traced line in a traceback.
 """
 import sys
+
+__builtins__ = dict(vars(sys.modules["builtins"]))  # for the functions below: a program may patch its own
 
 
 def _start():
@@ -41,8 +53,9 @@ def _start():
     import itertools
     import json
     import re
-    import threading
+    import _operator
     import _thread
+    import time
 
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, "config.json"), encoding="utf-8") as f:
@@ -62,6 +75,7 @@ def _start():
     MAX_VALUED = 500  # calls of one function whose values are kept
     MAX_SOURCE = 2000000
     FLUSH = 2000
+    EARLY = 500
     out_path = os.path.join(cfg["out"], "run-%d.jsonl" % os.getpid())
     if os.path.exists(out_path):
         return None
@@ -70,13 +84,27 @@ def _start():
     _APPEND = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     _READ = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     _read = os.read
-    _realpath, _abspath, _sep = os.path.realpath, os.path.abspath, os.sep
+    _sep, _clock = os.sep, time.monotonic
+
+    def own_path():
+        """A copy of os.path whose functions use os as it is now: the program may patch its own."""
+        mine, held = dict(vars(os.path)), type(sys)("os")
+        vars(held).update(vars(os))
+        for name, f in list(mine.items()):
+            if type(f) is type(own_path) and f.__globals__ is vars(os.path):
+                mine[name] = type(f)(f.__code__, mine, f.__name__, f.__defaults__, f.__closure__)
+                mine[name].__kwdefaults__ = f.__kwdefaults__
+        mine["os"] = held
+        return mine
+    _realpath = own_path()["realpath"]
     _dumps = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"), check_circular=False).encode
     _b64 = binascii.b2a_base64
     _ident = _thread.get_ident
     _settrace, _gettrace = sys.settrace, sys.gettrace
     _modules, _getframe = sys.modules, sys._getframe
     TOUCHES = {"socket.connect": "network", "subprocess.Popen": "process", "sqlite3.connect": "database"}
+    LAST_WORDS = frozenset(("os.exec", "os.kill"))  # the process may be about to end without a word
+    WATCHED = LAST_WORDS | frozenset(TOUCHES) | {"sys.settrace"}
     cwd = os.getcwd()
 
     from opcode import opmap
@@ -86,17 +114,28 @@ def _start():
     # 3.13 has already moved on to the RESUME after a yield when it reports that the frame was left
     RESUMES = opmap["RESUME"] if sys.version_info[:2] == (3, 13) else -2
     WAITS = opmap.get("YIELD_FROM", -1) if sys.version_info < (3, 11) else -1
+    # A StopIteration met by one of these is how a loop or an await hears that the other side is done.
+    ENDS = frozenset(opmap[n] for n in ("FOR_ITER", "YIELD_FROM", "SEND") if n in opmap)
+    # Which Pythons write a frame's variables back after a trace function: always, or once it has read them
+    ALWAYS_BACK, READ_BACK = sys.version_info < (3, 11), (3, 11) <= sys.version_info < (3, 13)
+    look = _operator.attrgetter("f_locals")
     GENERATOR, ASYNC = 0x20, 0x80 | 0x200
     WAITS_BYTE = bytes((WAITS,)) if WAITS >= 0 else b""
     COMPREHENSIONS = frozenset(("<listcomp>", "<setcomp>", "<dictcomp>", "<genexpr>"))
 
     # ---- values ------------------------------------------------------------------------------------------------
-    SECRET = re.compile(r"passw|passphrase|\bpwd\b|pwd|secret|token|key|auth|cookie|session|credential|bearer", re.I)
-    URL_LOGIN = re.compile(r"(\b[a-z][a-z0-9+.\-]*://)[^\s\"'<>]*@", re.I)
-    URL_CUT = re.compile(r"(\b[a-z][a-z0-9+.\-]*://)[^\s\"'<>/]*$", re.I)
-    NAMED = re.compile(
-        r"([\w.\-]*(?:passw|passphrase|pwd|secret|token|key|auth|cookie|session|credential)[\w.\-]*[\"']?\s*)"
-        r"(?:(=\s*)[^&\s,;]+|(:\s*)[^\r\n]+)", re.I)
+    # The same rules as src/scrub.ts. Whatever follows a secret's name is hidden to the end of its line.
+    WORDS = (r"(?:passw|passphrase|passcode|pass(?![a-z])|pwd|(?<![a-z])(?:pw|pin|otp|jwt|creds?)(?![a-z])"
+             r"|secret|token|key|auth|cookie|session|credential|bearer)")
+    SECRET = re.compile(WORDS, re.I)
+    NAME = re.compile(r"[\w.\-]{1,80}:?\Z")
+    LOGIN_FLAG = re.compile(r"(?:-u|--(?:[\w\-]+-)?user(?:name)?)\Z", re.I)
+    URL_LOGIN = re.compile(r"(\b[a-z][a-z0-9+.\-]*://)[^\r\n]*@", re.I)
+    URL_CUT = re.compile(r"(\b[a-z][a-z0-9+.\-]*://)[^\r\n/]*$", re.I)
+    NAMED = re.compile(r"([\w.\-]*" + WORDS + r"[\w.\-]*[\"']?\s*[=:]\s*)[^\r\n]+", re.I)
+    FLAG = re.compile(r"((?<![\w\-])--?[\w\-]*" + WORDS + r"[\w\-]*[\"',]*\s+)(?!-)[^\r\n]+", re.I)
+    LOGIN = re.compile(r"((?<![\w\-])(?:-u|--(?:[\w\-]+-)?user(?:name)?)[\s=]*[\"']?[^\s:=\"']+:)[^\s]+", re.I)
+    TOLD = re.compile(r"(" + WORDS + r"\w*\s+(?:(?:is|was)\s+)?[\"']?)(?=\S*\d)\S{4,}", re.I)  # "bad password abc123"
     SCHEME = re.compile(r"\b(bearer|basic|digest|negotiate)\s+[\w.~+/=\-]{6,}", re.I)
     SHAPED = re.compile(
         r"\b(?:sk|pk|rk)[-_][\w\-]{12,}|\bgh[pousr]_\w{16,}|\bgithub_pat_\w{16,}|\bxox[a-z]-[\w\-]{8,}|\bAKIA[0-9A-Z]{12,}"
@@ -111,12 +150,22 @@ def _start():
         """The start of a string with nothing in it that looks like a secret. Hidden first, shortened after."""
         cut = len(s) > WINDOW
         s = s[:WINDOW]
-        s = URL_LOGIN.sub(r"\1" + HIDDEN + "@", s)
+        s = URL_LOGIN.sub(hide_login, s)
         if cut:
-            s = URL_CUT.sub(r"\1" + HIDDEN, s)
-        s = NAMED.sub(lambda m: m.group(1) + (m.group(2) or m.group(3)) + HIDDEN, s)
-        s = SCHEME.sub(r"\1 " + HIDDEN, s)
+            s = URL_CUT.sub(hide, s)
+        s = TOLD.sub(hide, LOGIN.sub(hide, FLAG.sub(hide, NAMED.sub(hide, s))))
+        s = SCHEME.sub(hide_scheme, s)
         return SHAPED.sub(HIDDEN, s)
+
+    # Functions, not templates: for a template with a backslash, `sub` imports whatever `re` the program has.
+    def hide(m):
+        return m.group(1) + HIDDEN
+
+    def hide_login(m):
+        return m.group(1) + HIDDEN + "@"
+
+    def hide_scheme(m):
+        return m.group(1) + " " + HIDDEN
 
     def quoted(s, limit):
         n = len(s)
@@ -157,8 +206,11 @@ def _start():
                 return "<%s>" % _tname(t)
             if t is dict:
                 parts = [show(k, depth + 1, 40) + ": " + (HIDDEN if secret_key(k) else show(w, depth + 1, 40)) for k, w in items]
-            elif t is tuple and n == 2 and secret_key(items[0]):  # a ("Authorization", "...") pair
-                parts = [show(items[0], depth + 1, 40), HIDDEN]
+            elif t is tuple or t is list:  # ("Authorization", "..."), ["--password", "..."], ["-u", "me:..."]
+                parts, before = [], None
+                for w in items:
+                    parts.append(HIDDEN if before is not None and hides_next(before, w) else show(w, depth + 1, 40))
+                    before = w
             else:
                 parts = [show(w, depth + 1, 40) for w in items]
             return a + ", ".join(parts) + (", \u2026 %d more" % (n - 4) if n > 4 else "") + b
@@ -171,6 +223,14 @@ def _start():
         if type(k) is bytes:
             k = k[:200].decode("latin-1")
         return type(k) is str and SECRET.search(k[:200]) is not None
+
+    def hides_next(name, v):
+        """Whether an item of a list names the next one, and the name is a secret's."""
+        if type(name) is bytes:
+            name = name[:200].decode("latin-1")
+        if type(name) is not str or NAME.match(name) is None:
+            return False
+        return SECRET.search(name) is not None or (LOGIN_FLAG.match(name) is not None and type(v) is str and ":" in v)
 
     def named(name, v):
         """A value under its name: hidden by the name, except the plain fact that it was None or a flag."""
@@ -196,39 +256,54 @@ def _start():
     STDLIB = _realpath(os.path.dirname(os.__file__)) + _sep
     MAX_OUTS = 40
     files = {}    # co_filename -> file number, or None when it is not the repository's
+    loaded = {}   # co_filename -> the hash of its source when its module last ran
     standard = {}  # co_filename of a file outside the repository -> is it the standard library's
     funcs = {}    # id(code) -> Func; a Func keeps its code, so the id is never used again
     threads = {}  # thread ident -> its number, in the order seen
     open_calls = {}
     notes = []
-    state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0}
+    state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "dropped": False, "rows": 0, "due": 0.0, "full": FLUSH}
 
     def flush(wait=False):
         # the file is opened by name each time: a program that closes every descriptor cannot make this write elsewhere
         if not (lock.acquire(True, 5) if wait else lock.acquire(False)):
             return
         try:
+            began = _clock()
             n = len(buf)
-            chunk = buf[:n]
-            del buf[:n]
-            data = "".join([_dumps(x) + "\n" for x in chunk]).encode("ascii")
+            data = "".join([_dumps(x) + "\n" for x in buf[:n]]).encode("ascii")
             fd = _open(out_path, _APPEND, 0o600)
             try:
                 while data:
                     data = data[_write(fd, data):]
             finally:
                 _close(fd)
+            del buf[:n]  # only now: at the edge of the stack any step above can fail, and the rows are still needed
+            state["rows"] += n
+            state["full"] = FLUSH
+            now = _clock()
+            state["due"] = now + min(0.25, 20 * (now - began))
+        except RecursionError:
+            state["full"] = len(buf) + FLUSH
+            state["due"] = _clock() + 0.25
         except OSError:
             state["on"] = False
             _settrace(None)
         finally:
             lock.release()
 
+    def pace():
+        """Write often enough that a program that ends without a word (os._exit, a signal) leaves its calls behind.
+
+        A short run writes every row at once; a long one spends about a twentieth of its time on it."""
+        if len(buf) >= state["full"] or (state["full"] == FLUSH and state["rows"] < EARLY) or _clock() >= state["due"]:
+            flush()
+
     def file_of(name):
         """The number of a code object's file, or None when it is not the repository's own source."""
         found = None
         if name[:1] != "<":
-            path = _realpath(name if name[:1] == _sep or name[1:2] == ":" else _sep.join((cwd, name)))
+            path = path_of(name)
             if path.startswith(ROOT + _sep):
                 rel = path[len(ROOT) + 1:]
                 if SKIP.isdisjoint(rel.split(_sep)):
@@ -236,6 +311,19 @@ def _start():
                     buf.append(["s", found, rel.replace(_sep, "/"), source_of(path)])
         files[name] = found
         return found
+
+    def path_of(name):
+        return _realpath(name if name[:1] == _sep or name[1:2] == ":" else _sep.join((cwd, name)))
+
+    def loaded_again(name, file):
+        """A module's own code runs: once for most, and again when the program rewrites and reloads it."""
+        path = path_of(name)
+        source = source_of(path)
+        if name in loaded and loaded[name] != hash(source):
+            file = files[name] = next(file_ids)
+            buf.append(["s", file, path[len(ROOT) + 1:].replace(_sep, "/"), source])
+        loaded[name] = hash(source)
+        return file
 
     def source_of(path):
         try:
@@ -277,7 +365,7 @@ def _start():
         return out
 
     class Func(object):
-        __slots__ = ("id", "code", "names", "count", "gen", "bytes", "inner")
+        __slots__ = ("id", "code", "names", "count", "gen", "bytes", "inner", "cells")
 
         def __init__(self, code, file, module):
             self.id = next(func_ids)
@@ -286,6 +374,7 @@ def _start():
             flags = code.co_flags
             self.gen = bool(flags & (GENERATOR | ASYNC))
             self.bytes = code.co_code
+            self.cells = ALWAYS_BACK and bool(code.co_freevars or code.co_cellvars)
             name = code.co_name
             n = code.co_argcount + code.co_kwonlyargcount + bool(flags & 4) + bool(flags & 8)
             self.names = code.co_varnames[:n]
@@ -309,7 +398,7 @@ def _start():
 
     class Call(object):
         """One call of one function: its trace function is its frame's f_trace, so a resumed generator finds it again."""
-        __slots__ = ("id", "func", "lines", "inner", "exc", "seen", "resumes", "outs")
+        __slots__ = ("id", "func", "lines", "inner", "exc", "at", "seen", "resumes", "outs", "have", "cut")
 
         def __init__(self, func):
             self.id = next(call_ids)
@@ -317,16 +406,26 @@ def _start():
             self.lines = set()
             self.inner = set()
             self.exc = None    # the exception on its way out, until another line runs
+            self.at = -1       # the instruction it was met at
             self.seen = None   # the only exception this call has met, or False once it has met two
             self.resumes = 0
             self.outs = None
+            self.cut = False   # it ended with no room to look at how
+            self.have = None   # 3.11 and 3.12: the variables as they were shown, emptied at the next event
 
         def trace(self, frame, event, arg):
+            if self.have is not None:
+                self.have.clear()  # or it would keep the arguments alive for as long as the call runs
+                self.have = None
+            again = self.trace
             try:
                 self.note(frame, event, arg)
             except RecursionError:
                 state["deep"] += 1
-            return self.trace
+                self.cut = event in LEAVING  # not `==`, which needs room; and written at the end, as an append does too
+            if self.func.cells:
+                None in map(look, (frame,))  # see on_call
+            return again
 
         def note(self, frame, event, arg):
             if event == "line":
@@ -337,17 +436,22 @@ def _start():
                 op = code[at] if at >= 0 else -1
                 if op == RESUMES and at >= 2:
                     op = code[at - 2]
-                if WAITS >= 0 and self.exc is None and code[at + 2:at + 3] == WAITS_BYTE:
+                stays = self.func.gen and (self.exc is None or self.at != at)  # nothing was raised where it stands
+                if stays and code[at + 2:at + 3] == WAITS_BYTE != b"":
                     pass
                 elif op in RETURNS:
                     self.end("r", frame.f_lineno, self.value(arg))
-                elif self.exc is None and self.func.gen and op in YIELDS:
+                elif stays and op in YIELDS:
                     pass  # it yielded, or waits: it is not over
                 else:
                     # `finally` and `with` let an exception on without an event: it is named when it can only be the one
                     self.end("x", frame.f_lineno, self.exc or self.seen or None)
             elif event == "exception":
                 self.lines.add(frame.f_lineno)
+                at = frame.f_lasti
+                if arg[0] is StopIteration and at >= 0 and self.func.bytes[at] in ENDS:
+                    return
+                self.at = at
                 self.exc = raised(arg)
                 self.seen = self.exc if self.seen is None or self.seen == self.exc else False
 
@@ -357,12 +461,16 @@ def _start():
             return named(self.func.code.co_name, arg)
 
         def end(self, how, line, value):
-            if open_calls.pop(self.id, None) is None:
+            row = ["e", self.id, how, line, value, sorted(self.lines), sorted(self.inner - self.lines), self.resumes,
+                   sorted(self.outs) if self.outs else []]
+            if self.id not in open_calls:
                 return
-            buf.append(["e", self.id, how, line, value, sorted(self.lines), sorted(self.inner - self.lines), self.resumes,
-                        sorted(self.outs) if self.outs else []])
-            if len(buf) >= FLUSH:
-                flush()
+            del open_calls[self.id]
+            buf.append(row)
+            try:
+                pace()
+            except RecursionError:
+                pass  # later, with more room
 
     TRACE = type(Call.__init__.__get__(object.__new__(Call)))  # the type of a bound method
 
@@ -378,9 +486,22 @@ def _start():
         def trace(frame, event, arg):
             if event == "line":
                 call.inner.add(frame.f_lineno)
+            if ALWAYS_BACK:
+                None in map(look, (frame,))
             return trace
         return trace
 
+    def passed(frame, event, arg):
+        """For a generator that began after the limit: it is counted once, not each time it goes on."""
+        return passed
+
+    def when_threading_is_loaded(frame, event, arg):
+        """The threads the program starts are followed through its own copy of threading."""
+        if event == "return" and "_trace_hook" in frame.f_globals:
+            frame.f_globals["_trace_hook"] = on_call
+        return when_threading_is_loaded
+
+    LEAVING = frozenset(("return",))
     INNER = type(inner_trace)
     INNER_CODE = inner_trace(None).__code__
 
@@ -402,7 +523,19 @@ def _start():
         call.outs.add((line, module, code.co_name, standard[name]))
 
     def on_audit(event, args):
-        if event not in TOUCHES or not state["on"] or _getpid() != pid:
+        if event not in WATCHED or not state["on"]:
+            return
+        try:
+            if event == "sys.settrace":
+                state["gap"] = state["gap"] or (_getpid() == pid and _gettrace() is on_call)
+                return
+        except RecursionError:  # 3.9 itself: a trace function that has no room to start is taken off
+            state["dropped"] = True
+            return
+        if _getpid() != pid:
+            return
+        if event in LAST_WORDS:
+            flush()
             return
         try:
             frame = _getframe(1)
@@ -436,6 +569,9 @@ def _start():
             call = None if back is None else owner(back)
             if call is not None and (call.outs is None or len(call.outs) < MAX_OUTS):
                 left(call, back.f_lineno, frame)
+            if code.co_name == "<module>" and frame.f_globals.get("__name__") == "threading":
+                frame.f_trace_lines = False
+                return when_threading_is_loaded
             return None
         again = frame.f_trace
         if again is not None:
@@ -447,6 +583,8 @@ def _start():
                 return again
         func = funcs.get(id(code))
         if func is None:
+            if code.co_name == "<module>":
+                file = loaded_again(name, file)
             func = funcs[id(code)] = Func(code, file, frame.f_globals.get("__name__"))
         # the nearest call of the repository's own above this one, and the line it stood at
         above = frame.f_back
@@ -465,7 +603,13 @@ def _start():
         if func.inner and parent is not None and code in parent.func.code.co_consts:
             return inner_trace(parent)
         if state["calls"] >= MAX_CALLS:
+            if not state["over"]:
+                buf.append(["l"])
             state["over"] += 1
+            func.count += 1
+            if func.gen:
+                frame.f_trace_lines = False
+                return passed
             return None
         state["calls"] += 1
         func.count += 1
@@ -477,34 +621,55 @@ def _start():
         ident = _ident()
         if ident not in threads:
             threads[ident] = len(threads)
-        values = None
+        values = have = None
         if VALUES and func.names and func.count <= MAX_VALUED:
             have = frame.f_locals
             values = [[n, named(n, have[n])] for n in func.names if n in have]
         call = Call(func)
+        if READ_BACK:
+            call.have = have
         line = None if above is None else below or above.f_lineno
         buf.append(["c", call.id, func.id, None if parent is None else parent.id, line, outside, threads[ident], values])
         open_calls[call.id] = call
+        try:
+            pace()
+        except RecursionError:
+            pass
         return call.trace
 
     def on_call(frame, event, arg):
         try:
-            return begin(frame)
+            again = begin(frame)
         except RecursionError:  # the program is at the edge of its stack: leave the room to it
             state["deep"] += 1
-            return None
+            again = None
+        if ALWAYS_BACK or (READ_BACK and type(again) is TRACE and again.__self__.have is not None):
+            if frame.f_code.co_freevars or frame.f_code.co_cellvars:
+                # Python is about to put back the variables it showed. Another thread may have changed a shared one since,
+                # so look again. From here to the return no other thread gets a turn: `in` is the one step that calls a
+                # function and does not offer one, on 3.9 too.
+                None in map(look, (frame,))
+        return again
+
+    def threads_too(hook):
+        module = _modules.get("threading")
+        if type(module) is type(sys) and "_trace_hook" in vars(module):
+            if hook is not None or vars(module)["_trace_hook"] is on_call:
+                vars(module)["_trace_hook"] = hook
 
     def finish():
         if _getpid() != pid or not state["on"]:
             return
-        tracing = _gettrace()
-        _settrace(None)
-        threading.settrace(None)
         state["on"] = False
-        if tracing is not on_call:
-            notes.append("tracer")
+        if _gettrace() is not on_call and _gettrace() is not first_call:
+            notes.append("dropped" if state["dropped"] else "tracer")
+        elif state["gap"]:
+            notes.append("gap")
+        _settrace(None)
+        threads_too(None)
         if state["over"]:
             notes.append("over:%d" % state["over"])
+            buf.extend([["n", f.id, f.count] for f in funcs.values()])
         if state["deep"]:
             notes.append("deep:%d" % state["deep"])
         if state["forks"]:
@@ -512,7 +677,7 @@ def _start():
         if len(threads) > 1:
             notes.append("threads:%d" % len(threads))
         for call in list(open_calls.values()):
-            call.end("o", None, None)
+            call.end("u" if call.cut else "o", None, None)
         modules = []
         for name, m in list(_modules.items()):
             if type(name) is str and "." not in name and type(m) is type(sys):
@@ -525,7 +690,7 @@ def _start():
     def in_child():
         state["on"] = False
         _settrace(None)
-        threading.settrace(None)
+        threads_too(None)
 
     def in_parent():
         state["forks"] += 1
@@ -536,10 +701,20 @@ def _start():
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=in_child, after_in_parent=in_parent)
 
+    def first_call(frame, event, arg):
+        """Python has to find this file in sys.modules until it is loaded; from then on the program must not."""
+        if frame.f_code.co_filename.startswith("<frozen importlib"):
+            return None
+        mine = _modules.get("sitecustomize")
+        if type(mine) is type(sys) and vars(mine).get("_start") is _start:
+            del _modules["sitecustomize"]
+        _settrace(on_call)
+        return on_call(frame, event, arg)
+
     def go():
         sys.addaudithook(on_audit)
-        threading.settrace(on_call)
-        _settrace(on_call)
+        threads_too(on_call)
+        _settrace(first_call)
     return go
 
 
@@ -557,10 +732,15 @@ def _hand_over():
 
 
 if __name__ == "sitecustomize":
+    _before = frozenset(sys.modules)
     try:
         _go = _start()
     except Exception:  # the recorder failed: the program still runs, and its recording is missing
         _go = None
+    # What it loaded is its own. A built-in module stays: there is only one, and no file can stand in for it.
+    for _name in [n for n in sys.modules if n not in _before]:
+        if _name not in sys.builtin_module_names and not _name.startswith("encodings"):
+            del sys.modules[_name]
     _hand_over()
     if _go is not None:
         _go()

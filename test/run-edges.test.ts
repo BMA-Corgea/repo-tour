@@ -1,0 +1,169 @@
+/**
+ * T-115: programs that a recorder can easily disturb, or record wrongly.
+ *
+ * Each is run twice, plain and through the real `repo-tour run`, on every Python here. The two runs must print the same
+ * and end the same, and the page must say what happened. The Pythons run side by side: they share nothing but the repo.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runTour, type RunTour } from '../src/runcmd.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, '..');
+const PYTHONS = new Map<string, string>();
+for (const name of ['python3', 'python3.9', 'python3.10', 'python3.11', 'python3.12', 'python3.13', 'python3.14']) {
+  const r = spawnSync(name, ['-c', 'import sys; print("%d.%d" % sys.version_info[:2]); print(sys.executable)'], { encoding: 'utf8' });
+  const [v, exe] = (r.stdout ?? '').trim().split('\n');
+  if (r.status === 0 && v && exe && Number(v.split('.')[1]) >= 9 && !PYTHONS.has(v)) PYTHONS.set(v, exe);
+}
+const PY = [...PYTHONS.values()][0] ?? 'python3';
+const ENV: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
+delete ENV['PYTHONPATH'];
+
+interface Stop { title: string; lit: number[]; from: number; times: number; text: string; values: [string, string][]; from_: string; endName: string; end: string; path: string[]; file: string }
+type Toured = RunTour & { html: string; stops: Stop[]; by: (title: string) => Stop };
+let dir = '';
+let pages = 0;
+beforeAll(() => {
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 't115e-')));
+  fs.cpSync(path.join(HERE, 'fixtures', 'run', 'edge'), path.join(dir, 'edge'), { recursive: true, filter: (p) => !p.includes('__pycache__') });
+});
+afterAll(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
+
+async function tour(py: string, script: string, args: string[] = [], maxCalls?: number): Promise<Toured> {
+  const repo = path.join(dir, 'edge');
+  const view = path.join(dir, `p${pages++}.html`);
+  const r = await runTour({ repo, cwd: repo, ask: null, view, values: true, env: ENV, stdio: 'pipe', command: [py, script, ...args], ...(maxCalls ? { maxCalls } : {}) });
+  const html = r.page ? fs.readFileSync(r.page, 'utf8') : '';
+  const stops = html ? (JSON.parse(/window\.__RUN__ = (.*);<\/script>/.exec(html)![1]!) as { stops: Stop[] }).stops : [];
+  const by = (title: string): Stop => {
+    const s = stops.find((x) => x.title === title);
+    if (!s) throw new Error(`no stop ${title} among ${stops.map((x) => x.title).join(', ')}: ${r.say.join(' ')}`);
+    return s;
+  };
+  return { ...r, html, stops, by };
+}
+function plain(py: string, script: string, args: string[] = []): Promise<[number | null, string, string]> {
+  return new Promise((resolve) => {
+    const c = spawn(py, [script, ...args], { cwd: path.join(dir, 'edge'), env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; let err = '';
+    c.stdout.on('data', (b: Buffer) => { out += b.toString('utf8'); });
+    c.stderr.on('data', (b: Buffer) => { err += b.toString('utf8'); });
+    c.on('close', (code) => resolve([code, out, err]));
+  });
+}
+const lines = (script: string, s: Stop): string[] => {
+  const text = fs.readFileSync(path.join(dir, 'edge', script), 'utf8').split('\n');
+  return s.lit.map((n) => text[n - 1]!.trim());
+};
+
+describe('the run is the same with the recorder in it', () => {
+  it.each([
+    ['modules of its own with the names of ones the recorder needs', 'shadow/app.py', 'main'],
+    ['it catches its own deep recursion', 'deep.py', 'main'],
+    ['two threads add to one shared variable', 'shared.py', 'main'],
+    ['a test swaps a function of os', 'patched.py', 'main'],
+    ['a sitecustomize.py of its own', 'site/app.py', 'main'],
+  ])('%s', async (_what, script, first) => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [was, got] = await Promise.all([plain(py, script), tour(py, script)]);
+      expect([v, got.code, got.stdout, got.stderr]).toEqual([v, ...was]);
+      expect(was[0]).toBe(0);
+      const cutOff = got.html.includes('this Python stops all tracing there');   // 3.9 itself, and the page says so
+      expect([v, cutOff]).toEqual([v, script === 'deep.py' && v === '3.9']);
+      if (!cutOff) expect([v, got.by(first).endName]).toEqual([v, 'Returned']);
+    }));
+  }, 120_000);
+
+  it('an object goes when its last name does (Python 3.11 and later)', async () => {
+    await Promise.all([...PYTHONS].filter(([v]) => Number(v.split('.')[1]) >= 11).map(async ([v, py]) => {
+      const got = await tour(py, 'held.py');
+      expect([v, got.stdout]).toEqual([v, '(True, 1)\n']);
+    }));
+  }, 60_000);
+});
+
+describe('what is recorded is what happened', () => {
+  it('two awaits on one line, and exceptions that leave a function part-way', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'ends.py');
+      const both = t.by('both');
+      expect([v, both.endName, both.end, lines('ends.py', both)]).toEqual([v, 'Returned', '4', ['x = (await one()) + (await two())', 'y = x + 1', 'return y']]);
+      for (const name of ['work', 'rows']) {
+        expect([v, name, t.by(name).endName]).toEqual([v, name, 'Raised']);
+        expect(t.by(name).text).not.toContain('closed');
+      }
+      expect([v, t.by('left').text]).toEqual([v, expect.stringMatching(v === '3.12' ? /no ending was recorded/ : /it was closed part-way/)]);
+    }));
+  }, 60_000);
+
+  it('counts every call of a function past the recording\'s limit, and no other call as one of them', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'many.py', [], 40);
+      expect([v, t.by('tick').times]).toEqual([v, 300]);
+      expect(t.by('tick').text).toContain('It ran 300 times in all');
+      expect(t.html).toContain('later calls were only counted');
+    }));
+  }, 60_000);
+
+  it('says "a generator expression", not "a lambda", and that a generator was started', async () => {
+    const t = await tour(PY, 'words.py');
+    expect(t.by('price').text).toMatch(/^A generator expression called it from line \d+\./);
+    expect(t.by('numbers').text).toMatch(/^total started it from line \d+\./);
+  }, 30_000);
+
+  it('shows the lines of the file each function was loaded from, when a module is loaded twice', async () => {
+    const t = await tour(PY, 'again.py');
+    expect(t.stops.map((s) => s.title)).toContain('second');
+    expect(t.by('second').lit).toEqual([5, 6]);
+    expect(t.by('first').lit).toEqual([2]);
+    const files = (JSON.parse(/window\.__RUN__ = (.*);<\/script>/.exec(t.html)![1]!) as { files: { path: string; text: string }[] }).files;
+    const line = (title: string): string[] => t.by(title).lit.map((n) => (files.find((f) => f.path === t.by(title).file)!.text.split('\n')[n - 1] ?? '').trim());
+    expect([line('first'), line('second')]).toEqual([['return 1'], ['x = 1', 'return x']]);
+  }, 30_000);
+});
+
+describe('secrets that a value\'s own name does not give away', () => {
+  it('are hidden in lists, pairs, text, addresses and errors, and nobody\'s repr is run', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'leaks.py');
+      expect([v, t.stdout]).toEqual([v, '']);
+      expect(t.stops.length).toBeGreaterThan(7);
+      expect([v, t.html.match(/.{40}hunter2.{10}/)]).toEqual([v, null]);
+      expect(t.by('argv').values[0]![1]).toBe("['--user', 'bob', '--password', ‹hidden›]");
+      expect(t.by('odd').values).toEqual([['thing', '<Odd>']]);
+    }));
+  }, 60_000);
+});
+
+describe('a recording that is not whole says so', () => {
+  it.each([['exit', 3, 'worked\n'], ['term', 143, 'worked\n'], ['exec', 0, 'worked\nagain\n']])('the program ends by %s', async (how, code, out) => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'leaves.py', [how]);
+      expect([v, t.code, t.stdout]).toEqual([v, code, out]);
+      expect(t.stops.map((s) => s.title)).toEqual(expect.arrayContaining(['main', 'work']));
+      expect(t.html).toContain('The program ended without a word to the recorder');
+    }));
+  }, 60_000);
+
+  it('something else traced for a while', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'traced.py');
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'one', 'three']]);
+      expect(t.html).toContain('Calls made in between are missing');
+    }));
+  }, 60_000);
+
+  it.each([['SIGTERM', 143], ['SIGHUP', 129]] as const)('%s sent to repo-tour reaches the program, and the page is still written', async (signal, code) => {
+    const view = path.join(dir, `sig-${signal}.html`);
+    const c = spawn(process.execPath, ['--import', path.join(ROOT, 'node_modules/tsx/dist/loader.mjs'), path.join(ROOT, 'src/cli.ts'), 'run', path.join(dir, 'edge'), '--no-interpret', '--view', view, '--', PY, path.join(dir, 'edge', 'waits_long.py')], { cwd: dir, env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+    c.stdout.once('data', () => { c.kill(signal); });
+    const got = await new Promise((resolve) => { c.on('close', (n) => resolve(n)); });
+    expect(got).toBe(code);
+    expect(fs.readFileSync(view, 'utf8')).toContain('The program ended without a word to the recorder');
+  }, 60_000);
+});

@@ -5,6 +5,7 @@
  * stop: one that names a function, file or value the stop does not show is dropped, and the stop keeps the words made
  * from the recording. The list holds names, first docstring sentences and the lines that ran; never a recorded value.
  */
+import { scrubSource } from './scrub.js';
 import { describeCalls, MAX_STOPS, offersOf, outsideName, PlanRefused, type RunPlan, type RunStop } from './runplan.js';
 import { sourceLines, type Recording } from './runrecord.js';
 import type { LlmChoice, runLlm } from './llm.js';
@@ -33,7 +34,7 @@ function litText(rec: Recording, s: RunStop): string[] {
     show.add(n);
     if (/:\s*(#.*)?$/.test(text[n - 1] ?? '')) break;
   }
-  return [...show].sort((a, b) => a - b).map((n) => text[n - 1] ?? '');
+  return [...show].sort((a, b) => a - b).map((n) => scrubSource(text[n - 1] ?? ''));
 }
 
 export function askPrompt(question: string, offers: RunStop[], rec: Recording): string {
@@ -71,6 +72,9 @@ ${rows.join('\n\n')}
 
 const words = (s: string): string[] => s.match(/[A-Za-z_]\w*|\d+/g) ?? [];
 
+const GRAMMAR = new Set('a an the this that these those it its is are was be been has have had do does not no and or but if then else when while so to of in on at by as for from with into out up down over under all any each every one both only also before after than i'.split(' '));
+const COMMON = new Set('HTTP HTTPS URL URLs URI JSON API HTML XML CSV SQL TCP UDP TLS SSL IP DNS UTF ASCII ANSI CLI OS ID IDs Python Unicode'.split(' '));
+
 /** Why a sentence cannot stand on this stop, or null when it can. `known` holds every name in the recording. */
 export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: Set<string>): string | null {
   if (sentence.length < 12 || sentence.length > 260 || /[\r\n]/.test(sentence)) return 'it is not one short sentence';
@@ -101,13 +105,14 @@ export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: 
     if (w) return `it names ${w}`;
   }
   for (const m of rest.matchAll(/\d+/g)) if (!has.has(m[0])) return `it states ${m[0]}`;
-  // names that are also plain words: a class by its capital, a function where the sentence speaks of calling one
+  // Names that are also plain words. A name of this repository that the stop does not show is refused even where it may
+  // be meant as English: the usual sentence takes its place, so a wrong guess costs little. So is any other capitalised
+  // word inside the sentence, which is a product or a class ("stores it in Redis").
   const plain = [...rest.matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]);
   for (let i = 0; i < plain.length; i++) {
     const w = plain[i]!;
-    if (!known.has(w) || has.has(w)) continue;
-    const near = /^(?:call(?:s|ed|ing)?|invok(?:es?|ed|ing)|runs?|function|method|class|module)$/i;
-    if (/^[A-Z]/.test(w) ? i > 0 : near.test(plain[i - 1] ?? '') || /^(?:function|method|class|module)$/i.test(plain[i + 1] ?? '')) return `it names ${w}`;
+    if (has.has(w) || GRAMMAR.has(w.toLowerCase())) continue;
+    if (known.has(w) || (i > 0 && /^[A-Z]/.test(w) && !COMMON.has(w))) return `it names ${w}`;
   }
   return null;
 }

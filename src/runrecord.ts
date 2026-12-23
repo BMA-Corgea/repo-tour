@@ -21,11 +21,14 @@ const VERSION = 1;
 /** d: a function. g: a generator. a: async. l: a lambda or a loose generator expression. c: a class body. m: a module, M: the main one. */
 export type FuncKind = 'd' | 'g' | 'a' | 'l' | 'c' | 'm' | 'M';
 
-export interface RunFile { path: string; text: string | null }
+/** `path` is the name a page shows; `disk` is where the file is. They differ for one that was changed and loaded again. */
+export interface RunFile { path: string; disk: string; text: string | null }
 export interface RunFunc {
   id: number; file: number; name: string; firstLine: number; kind: FuncKind; codeLines: number[]; doc: string | null;
   /** from the source, once `nameFuncs` has read it: `path::qual`, the `def` line and the last line */
   qual: string; defLine: number; endLine: number;
+  /** how often it ran in all, when the recorder's limit left calls out */
+  total?: number;
 }
 export interface Outside { module: string; name: string; line: number; standard: boolean }
 export interface Touch { kind: 'network' | 'process' | 'database'; what: string | null; line: number }
@@ -36,7 +39,7 @@ export interface RunCall {
   /** the direct caller, when it is not the repository's own code */
   via: { module: string; name: string; line: number; file: string } | null;
   thread: number; values: [string, string][] | null;
-  how: 'returned' | 'raised' | 'open'; endLine: number | null;
+  how: 'returned' | 'raised' | 'open' | 'unknown'; endLine: number | null;
   value: string | null; raised: { type: string; message: string | null } | null;
   /** the lines that ran in this call, its comprehensions' included */
   lines: number[]; resumes: number; outs: Outside[]; touches: Touch[];
@@ -51,6 +54,12 @@ export interface Recording {
   complete: boolean;
   /** calls made after the recorder's limit, counted and not kept */
   over: number; threads: number; forks: number; stopped: boolean; deep: number;
+  /** something else took Python's tracing for a while, and gave it back */
+  gap: boolean;
+  /** Python ended the tracing itself, at its recursion limit */
+  dropped: boolean;
+  /** the limit on calls was reached; how often each function ran in all is in its `total`, unless the run was cut off */
+  capped: boolean;
   modules: Map<string, string>;
   /** other Python processes of the same command that ran the repository's code */
   others: number;
@@ -85,9 +94,11 @@ export async function recordRun(o: RunOptions): Promise<RunOutcome> {
   // Ctrl-C reaches the program from the terminal itself. This process waits for it, then writes the page.
   const wait = (): void => {};
   const child = spawn(file!, rest, { cwd: o.cwd, env, stdio: o.stdio ?? 'inherit' });
-  const pass = (): void => { child.kill('SIGTERM'); };
+  // Told to stop, or its terminal was closed: the program hears it too, and this process stays to clean up after it.
+  const pass = (signal: NodeJS.Signals): void => { child.kill(signal); };
   process.on('SIGINT', wait);
   process.on('SIGTERM', pass);
+  process.on('SIGHUP', pass);
   try {
     let stdout = '';
     let stderr = '';
@@ -104,6 +115,7 @@ export async function recordRun(o: RunOptions): Promise<RunOutcome> {
   } finally {
     process.off('SIGINT', wait);
     process.off('SIGTERM', pass);
+    process.off('SIGHUP', pass);
   }
 }
 
@@ -127,7 +139,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
   const calls: RunCall[] = [];
   const byId = new Map<number, RunCall>();
   const rec: Recording = {
-    python: '', files, funcs, calls, complete: false, over: 0, threads: 1, forks: 0, stopped: false, deep: 0,
+    python: '', files, funcs, calls, complete: false, over: 0, threads: 1, forks: 0, stopped: false, deep: 0, gap: false, dropped: false, capped: false,
     modules: new Map(), others: 0,
   };
   const early = new Map<number, Touch[]>();
@@ -142,7 +154,9 @@ export async function readRecording(file: string): Promise<Recording | null> {
       rec.python = str(r[2]) ?? '';
     } else if (r[0] === 's') {
       const b64 = str(r[3]);
-      files[id] = { path: str(r[2]) ?? '', text: b64 === null ? null : decodeSource(Buffer.from(b64, 'base64')) };
+      const at = str(r[2]) ?? '';
+      const before = files.filter((f) => f?.disk === at).length;
+      files[id] = { path: before ? `${at} (loaded again${before > 1 ? `, ${before}` : ''})` : at, disk: at, text: b64 === null ? null : decodeSource(Buffer.from(b64, 'base64')) };
     } else if (r[0] === 'f') {
       const firstLine = num(r[4]) ?? 1;
       const codeLines = nums(r[6]);
@@ -154,7 +168,8 @@ export async function readRecording(file: string): Promise<Recording | null> {
     } else if (r[0] === 'c') {
       const via = Array.isArray(r[5]) ? { module: str(r[5][0]) ?? '?', name: str(r[5][1]) ?? '?', line: num(r[5][2]) ?? 0, file: (str(r[5][3]) ?? '').split(/[\\/]/).pop()! } : null;
       const func = funcs[num(r[2]) ?? -1];
-      if (!func) continue;
+      if (!func || !files[func.file]) { rec.deep++; continue; }   // its rows were lost, so it cannot be shown
+      if (byId.has(id)) continue;
       const call: RunCall = {
         id, func: func.id, parent: num(r[3]), line: num(r[4]), via, thread: num(r[6]) ?? 0,
         values: Array.isArray(r[7]) ? r[7].map((p) => [str(list(p)[0]) ?? '?', str(list(p)[1]) ?? '?']) : null,
@@ -171,7 +186,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
     } else if (r[0] === 'e') {
       const call = byId.get(id);
       if (!call) continue;
-      call.how = r[2] === 'r' ? 'returned' : r[2] === 'x' ? 'raised' : 'open';
+      call.how = r[2] === 'r' ? 'returned' : r[2] === 'x' ? 'raised' : r[2] === 'u' ? 'unknown' : 'open';
       call.endLine = num(r[3]);
       if (call.how === 'returned') call.value = str(r[4]);
       if (call.how === 'raised' && Array.isArray(r[4])) call.raised = { type: str(r[4][0]) ?? 'exception', message: str(r[4][1]) };
@@ -181,11 +196,19 @@ export async function readRecording(file: string): Promise<Recording | null> {
         const x = list(o);
         return { line: num(x[0]) ?? 0, module: str(x[1]) ?? '?', name: str(x[2]) ?? '?', standard: x[3] === true };
       });
+    } else if (r[0] === 'l') {
+      rec.capped = true;
+    } else if (r[0] === 'n') {
+      const f = funcs[id];
+      const total = num(r[2]);
+      if (f && total !== null) f.total = total;
     } else if (r[0] === 'z') {
       rec.complete = true;
       for (const n of list(r[2])) {
         const [what, count] = String(n).split(':');
         if (what === 'tracer') rec.stopped = true;
+        else if (what === 'gap') rec.gap = true;
+        else if (what === 'dropped') rec.dropped = true;
         else if (what === 'over') rec.over = Number(count);
         else if (what === 'threads') rec.threads = Number(count);
         else if (what === 'forks') rec.forks = Number(count);

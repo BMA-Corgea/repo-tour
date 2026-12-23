@@ -222,6 +222,12 @@ describe('values are shown safely', () => {
     expect(shown).toBe("python3 app.py --password ‹hidden› --api-key=‹hidden› https://‹hidden›@x.example/a 'it'\\''s'");
     expect(shownCommand(['python', '/home/someone/x.py'], repo, '/home/someone')).toBe('python ~/x.py');
     expect(scrubText('Authorization: Bearer abcdef123456')).not.toContain('abcdef');
+    for (const args of [
+      ['a.py', '--password=correct hunter2 battery'], ['a.py', '--db-pass', 'hunter2'], ['curl.py', '-u', 'bob:hunter2'], ['curl.py', '--user=bob:hunter2'],
+      ['-c', 'login(password="correct hunter2 battery")'], ['-c', 'x = 1; PGPASSWORD="a hunter2"; run("--token hunter2")'], ['a.py', "{'password': 'hunter2'}"],
+      ['a.py', 'postgres://bob:hunter2@h/x'],
+    ]) expect(shownCommand(['python', ...args], repo)).not.toContain('hunter2');
+    expect(shownCommand(['python', 'a.py', '--user', 'bob', 'plain'], repo)).toBe('python a.py --user bob plain');
   });
 
   it('writes recorded text into the page inert', () => {
@@ -317,7 +323,7 @@ describe('when there is nothing to tour it says why', () => {
 describe('the repo-tour script', () => {
   it('leaves standard output to the program and passes its exit code on', () => {
     const view = path.join(scratch, 'script.html');
-    const r = spawnSync(path.join(ROOT, 'repo-tour'), ['run', '.', '--ask', 'What does checkout() do?', '--view', view, '--', PY, 'app.py'], { cwd: repo, env: ENV, encoding: 'utf8' });
+    const r = spawnSync(path.join(ROOT, 'repo-tour'), ['run', '.', '--ask', 'What does checkout() do?', '--no-interpret', '--view', view, '--', PY, 'app.py'], { cwd: repo, env: ENV, encoding: 'utf8' });
     const plain = spawnSync(PY, ['app.py'], { cwd: repo, env: ENV, encoding: 'utf8' });
     expect([r.status, r.stdout]).toEqual([7, plain.stdout]);
     expect(r.stderr).toContain(view);

@@ -32,12 +32,16 @@ export interface RunStop {
   caller: { name: string; file: string; line: number | null; code: string | null } | null;
   /** the direct caller when it is someone else's code */
   via: RunCall['via'];
+  /** a generator or coroutine: its code starts when it is first asked for a value, by whoever asks */
+  lazy: boolean;
   /** the recorded functions above it, outermost first */
   path: string[];
   values: [string, string][];
-  outcome: { how: 'returned' | 'raised' | 'open' | 'closed'; line: number | null; value: string | null };
+  outcome: { how: 'returned' | 'raised' | 'open' | 'closed' | 'unknown'; line: number | null; value: string | null };
   /** calls of this function in the whole recording */
   times: number;
+  /** the count is at least this: the run was cut off after the recorder's limit */
+  atLeast: boolean;
   touches: Touch[];
   /** functions of other packages it called itself */
   outs: Outside[];
@@ -230,7 +234,7 @@ export function outsideName(v: { module: string; file: string }): string {
   if (v.module === '__main__') return v.file || 'the command';
   return v.module !== '?' ? v.module : v.file.endsWith('.py') ? v.file : 'generated code';
 }
-const opening = (s: string): string => s.replace(/^generated code$/, 'Generated code');
+const opening = (s: string): string => s.replace(/^generated code$/, 'Generated code').replace(/^a (lambda|generator expression)$/, 'A $1');
 
 /** Build every stop of a plan from the recording. The plan is checked first; nothing here can add a call.
  * `words`: a sentence for a call, already checked against it, to open with instead of the docstring's. */
@@ -261,37 +265,42 @@ export function describeCalls(rec: Recording, ids: number[], words?: Map<number,
     const file = rec.files[f.file]!;
     const up = c.parent === null ? undefined : byId.get(c.parent);
     const upFunc = up ? fn(rec, up) : null;
-    const nameOf = (g: RunFunc): string => (g.kind === 'm' || g.kind === 'M' ? rec.files[g.file]!.path.split('/').pop()! : g.kind === 'l' ? 'a lambda' : calledName(g));
+    const nameOf = (g: RunFunc): string => (g.kind === 'm' || g.kind === 'M' ? rec.files[g.file]!.path.split('/').pop()! : g.kind === 'l' ? (g.name === '<genexpr>' ? 'a generator expression' : 'a lambda') : calledName(g));
     const above: string[] = [];
     for (let p = up; p; p = p.parent === null ? undefined : byId.get(p.parent)) above.unshift(nameOf(fn(rec, p)));
     const caller = up && upFunc
       ? { name: nameOf(upFunc), file: rec.files[upFunc.file]!.path, line: c.line, code: c.line === null ? null : (linesOf(upFunc.file)[c.line - 1] ?? '').trim() || null }
       : null;
-    const closed = c.how === 'raised' && (c.raised ? c.raised.type === 'GeneratorExit' : f.kind !== 'd');
+    const closed = c.how === 'raised' && c.raised?.type === 'GeneratorExit';
     const outcome: RunStop['outcome'] = {
       how: closed ? 'closed' : c.how, line: c.endLine,
       value: c.how === 'returned' ? c.value : c.raised && !closed ? c.raised.type + (c.raised.message ? `: ${c.raised.message}` : '') : null,
     };
-    const n = counts.get(c.func)!;
+    const n = Math.max(f.total ?? 0, counts.get(c.func)!);
+    const atLeast = rec.capped && f.total === undefined;
     const code = new Set([...f.codeLines, ...c.lines]);
     const title = calledName(f);
     const said: string[] = [];
     const doc = firstSentence(f.doc);
     const lead = words?.get(id) ?? doc;
     if (lead) said.push(lead);
-    if (caller) said.push(c.via ? `${opening(outsideName(c.via))} called it, below ${caller.name}.` : `${caller.name} called it from line ${caller.line}.`);
-    else said.push(c.via ? `${opening(outsideName(c.via))} called it${c.via.module === '__main__' ? ` from line ${c.via.line}` : ''}.` : 'The command called it.');
+    const lazy = f.kind !== 'd';
+    const did = lazy ? 'started' : 'called';
+    if (caller) said.push(c.via ? `${opening(outsideName(c.via))} ${did} it, below ${caller.name}.` : `${opening(caller.name)} ${did} it from line ${caller.line}.`);
+    else said.push(c.via ? `${opening(outsideName(c.via))} ${did} it${c.via.module === '__main__' ? ` from line ${c.via.line}` : ''}.` : `The command ${did} it.`);
     const touch = c.touches[0];
     if (touch) said.push(touchSentence(touch, true));
     const ran = c.lines.length === code.size ? (code.size === 1 ? 'Its one line of code ran' : code.size === 2 ? 'Both of its lines of code ran' : `All ${code.size} of its lines of code ran`) : `${c.lines.length} of its ${code.size} lines of code ran`;
     said.push(outcome.how === 'returned' ? `${ran}, and it returned${outcome.value === null ? '' : outcome.value === 'None' ? ' nothing' : ` ${outcome.value}`}.`
       : outcome.how === 'raised' ? `${ran}, and it ended in ${c.raised ? c.raised.type : 'an exception'}.`
-        : outcome.how === 'closed' ? `${ran}, and it was closed part-way.` : `${ran}, and it had not finished when the recording ended.`);
-    if (n > 1) said.push(`It ran ${times(n)} in all; this is ${order.get(id) === 1 ? 'the first' : `number ${order.get(id)!.toLocaleString('en-US')}`}.`);
+        : outcome.how === 'closed' ? `${ran}, and it was closed part-way.` : outcome.how === 'unknown' ? `${ran}. It ended at Python's recursion limit, where the recorder could not see how.`
+            // Python 3.12 closes a generator that waits at a plain yield without a word to a tracer
+            : lazy ? `${ran}, and no ending was recorded for it.` : `${ran}, and it had not finished when the recording ended.`);
+    if (n > 1) said.push(`It ran ${atLeast ? 'at least ' : ''}${times(n)}${atLeast ? '' : ' in all'}; this is ${order.get(id) === 1 ? 'the first' : `number ${order.get(id)!.toLocaleString('en-US')}`}.`);
     return {
       call: id, title, id: `${file.path}::${f.qual}`, file: file.path,
-      from: f.firstLine, def: f.defLine, to: f.endLine, parent: c.parent, lit: c.lines, codeLines: code.size, depth: c.depth, caller, via: c.via, path: above,
-      values: c.values ?? [], outcome, times: n, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, text: said.join(' '),
+      from: f.firstLine, def: f.defLine, to: f.endLine, parent: c.parent, lit: c.lines, codeLines: code.size, depth: c.depth, caller, via: c.via, lazy, path: above,
+      values: c.values ?? [], outcome, times: n, atLeast, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, text: said.join(' '),
     };
   });
 }
@@ -301,8 +310,10 @@ export interface RunCounts { calls: number; functions: number; stops: number; le
 /** What ran, and how much of it the tour leaves out. */
 export function countRun(rec: Recording, plan: RunPlan): RunCounts {
   const all = rec.calls.filter((c) => isFunction(fn(rec, c).kind));
+  let calls = all.length;
+  if (rec.over) calls = rec.funcs.reduce((n, f) => n + (f && isFunction(f.kind) ? f.total ?? 0 : 0), 0);
   return {
-    calls: all.length + rec.over, functions: new Set(all.map((c) => c.func)).size, stops: plan.calls.length,
-    left: all.length + rec.over - plan.calls.length, importing: all.filter((c) => c.importing).length,
+    calls, functions: new Set(all.map((c) => c.func)).size, stops: plan.calls.length,
+    left: calls - plan.calls.length, importing: all.filter((c) => c.importing).length,
   };
 }

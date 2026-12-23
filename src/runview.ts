@@ -191,7 +191,7 @@ const RUN_SCRIPT = `
   function facts(s) {
     var dl = $('rows');
     dl.textContent = '';
-    row(dl, 'Called from', function (dd) {
+    row(dl, s.fromName, function (dd) {
       dd.appendChild(document.createTextNode(s.from_));
       if (s.fromCode) { dd.appendChild(document.createElement('br')); dd.appendChild(make('code', '', s.fromCode)); }
     });
@@ -252,7 +252,7 @@ const RUN_SCRIPT = `
     b.type = 'button';
     b.style.paddingLeft = (12 + Math.min(s.indent, 9) * 12) + 'px';
     b.appendChild(t);
-    if (s.times > 1) b.appendChild(make('span', 'x', 'ran ' + s.times.toLocaleString('en-US') + ' times'));
+    if (s.times > 1) b.appendChild(make('span', 'x', 'ran ' + (s.atLeast ? 'at least ' : '') + s.times.toLocaleString('en-US') + ' times'));
     b.addEventListener('click', function () { show(n); });
     $('path').appendChild(b);
   });
@@ -303,7 +303,7 @@ function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
   const v = s.outcome.value;
   const least = Math.min(...all.map((x) => x.depth));
   return {
-    title: s.title, file: s.file, from: s.from, def: s.def, to: s.to, lit: s.lit, codeLines: s.codeLines, times: s.times, indent: s.depth - least,
+    title: s.title, file: s.file, from: s.from, def: s.def, to: s.to, lit: s.lit, codeLines: s.codeLines, times: s.times, atLeast: s.atLeast, fromName: s.lazy ? 'Started from' : 'Called from', indent: s.depth - least,
     depthText: `${count(s.depth, 'call')} deep`, path: s.path, text: s.text, values: s.values, touches: s.touches,
     from_: s.caller
       ? s.via ? `${outsideName(s.via)}, below ${s.caller.name} (${s.caller.file}, line ${s.caller.line})` : `${s.caller.name}, ${s.caller.file} line ${s.caller.line}`
@@ -311,7 +311,7 @@ function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
     fromCode: s.caller?.code ?? null,
     endName: s.outcome.how === 'returned' ? 'Returned' : s.outcome.how === 'raised' ? 'Raised' : 'Ended',
     end: s.outcome.how === 'returned' ? v ?? 'values are turned off' : s.outcome.how === 'raised' ? v ?? 'an exception'
-      : s.outcome.how === 'closed' ? 'closed part-way' : 'still open when the recording ended',
+      : s.outcome.how === 'closed' ? 'closed part-way' : s.outcome.how === 'unknown' ? 'at Python\'s recursion limit' : s.lazy ? 'with no ending recorded' : 'still open when the recording ended',
     endCode: v !== null,
     outs: [...new Set(s.outs.map((o) => `${o.module}.${o.name}, from line ${o.line}`))].slice(0, 6),
     jumps: all.flatMap((x) => (x.parent !== null && x.parent === s.call && x.caller?.line ? [{ line: x.caller.line, stop: byCall.get(x.call)! }] : [])),

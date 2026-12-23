@@ -72,6 +72,8 @@ describe('a model chooses the stops', () => {
     ['a value', 'It adds the prices and gives back 90210.', '90210'],
     ['a class', 'It adds each price held by a PriceList object.', 'PriceList'],
     ['quoted text', 'It adds the prices and prints "thank you" at the end.', 'thank you'],
+    ['another function of the repository, in lower case', 'It adds the prices once pay has taken the money.', 'once pay has'],
+    ['a product it does not show', 'It adds the prices and sends them to Stripe.', 'Stripe'],
     ['two sentences', 'It adds the prices. Then it takes the discount off.', 'Then it takes'],
   ])('refuses a sentence that names %s, and keeps the recorded words', async (_what, say, trace) => {
     const a = await ask((id) => [{ call: id('total'), say }]);
@@ -93,7 +95,9 @@ describe('a model chooses the stops', () => {
     const { prompt, html } = await ask((id) => [{ call: id('total') }]);
     expect(html).toContain('[300, 200]');   // recorded, and only app.py's own line spells it
     expect(prompt).toContain('How is the total made?');
-    expect(prompt).not.toMatch(/300, 200|‹hidden›|<Price>/);
+    expect(prompt).not.toMatch(/300, 200|<Price>|hunter2/);
+    expect(prompt).toContain('api_token="‹hidden›"');  // a default written into the source goes out hidden too
+    expect(prompt).not.toContain('tok-9f8e7d6c');
   }, 30_000);
 
   it.each([
