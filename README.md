@@ -167,14 +167,14 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
 
 - Everything runs on your machine. The server binds loopback only, because it serves the
   contents of your repositories.
-- `repo-tour tour <path> --view out.html` exports a single self-contained file that opens
+- `./repo-tour tour <path> --view out.html` exports a single self-contained file that opens
   offline — the whole repo page, the tour, and the notes panel, with no network at all.
-- `repo-tour short <plan.json> --out DIR` turns a plan into one phone clip: 1080 x 1920, under a
+- `./repo-tour short <plan.json> --out DIR` turns a plan into one phone clip: 1080 x 1920, under a
   minute, voiced, with captions. Every line of code in it is read from git at the commit the
   plan names, and a plan whose lines, version or license differ from what is there is refused. A
   license is named only when its whole file is that license; otherwise the clip says which file it
   is in. It needs the motion kit's `narrate` and `clip.mjs`, named in `REPO_TOUR_NARRATE` and
-  `REPO_TOUR_CLIP`.
+  `REPO_TOUR_CLIP`. The motion kit is not in this repository, so a fresh clone cannot make a clip by itself.
 - Four skins, and adding one is a single CSS file plus a row in `src/skins.ts`.
 - Consumed as a package (`repo-tour/skins`, `repo-tour/digest`, …) by another front end: a
   git dependency builds `dist/` on install via `prepare`; a `file:` dependency needs `dist/`

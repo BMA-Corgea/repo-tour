@@ -14,6 +14,8 @@
 #   ./repo-tour digest [path] [--flags]   digest a repo and open the plain browsable view
 #   ./repo-tour open   [path|id]          re-open a saved tour WITHOUT re-digesting
 #   ./repo-tour tours                     the library: every tour you have made, pick one
+#   ./repo-tour short  <plan.json> --out DIR
+#                                       a plan as one voiced phone clip (needs the motion kit)
 #   ./repo-tour providers                 which models can write explanations on this machine
 #   ./repo-tour doctor                    check node, deps and parser grammars
 #   ./repo-tour build                     compile src/ to dist/
@@ -260,7 +262,7 @@ cmd_build() { _need_node; _need_deps; ( cd "$ROOT" && npx tsc -p tsconfig.json )
 cmd_test()  { _need_node; _need_deps; ( cd "$ROOT" && npx vitest run ); }
 
 usage() {
-  sed -n '3,35p' "$ROOT/repo-tour" | sed 's/^# \{0,1\}//'
+  sed -n '3,37p' "$ROOT/repo-tour" | sed 's/^# \{0,1\}//'
 }
 
 cmd_pr() { # cmd_pr [<number>] [--base R --head R] [flags...]
@@ -317,6 +319,12 @@ cmd_record() { # cmd_record [path] [--ask Q] [flags...] -- <command...>
   return $rc
 }
 
+cmd_here() { # cmd_here <command> [args...] — run where the person is, so a relative path means what they typed
+  _need_node >&2
+  _need_deps >&2
+  TSX_TSCONFIG_PATH="$ROOT/tsconfig.json" node --import "$ROOT/node_modules/tsx/dist/loader.mjs" "$ROOT/src/cli.ts" "$@"
+}
+
 # ── dispatch ────────────────────────────────────────────────────────────────
 cmd="${1:-serve}"
 case "$cmd" in
@@ -328,6 +336,7 @@ case "$cmd" in
   open)            shift || true; cmd_open "$@" ;;
   tours|library)   cmd_tours ;;
   providers)       shift || true; cmd_providers "$@" ;;
+  short|plan|inspect|clip|list) cmd_here "$@" ;;
   doctor)          cmd_doctor ;;
   build)           cmd_build ;;
   test)            cmd_test ;;
