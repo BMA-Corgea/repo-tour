@@ -4,6 +4,7 @@
  *   - Each stop brings its own file, and a line of it that differs from the commit refuses the plan.
  *   - What ran is never the plan's word: the lines, the calls and the commit come from the facts.
  *   - A stop names one recorded stop, and its file, lines, path and caller can't come from two.
+ *   - A stop shows no line of another function, which it could only call "didn't run".
  *   - The network box shows at the file and line that made the connection, and at no other line of that number.
  *   - On the clip's own page, a line that isn't in the recording is drawn dim to the end of its stop.
  */
@@ -18,11 +19,13 @@ import { prepareShort, shortPage, type ShortPlan } from '../src/short.js';
 
 let dir = '', commit = '', browser: Browser | null = null;
 const DOOR = ['def door(name):', '    return hall(name)'], HALL = ['def hall(name):', '    if not name:', '        raise ValueError(name)', '    return name.upper()'];
+const ROOMS = ['def room(name):', '    return desk(name)', '', 'def desk(name):', '    def lamp():', '        return name', '    return lamp()'];
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-short-ran-'));
   const repo = path.join(dir, 'repo'), git = (...a: string[]): string => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }).trim();
   fs.mkdirSync(repo); git('init', '-q');
   fs.writeFileSync(path.join(repo, 'door.py'), DOOR.join('\n') + '\n'); fs.writeFileSync(path.join(repo, 'hall.py'), HALL.join('\n') + '\n');
+  fs.writeFileSync(path.join(repo, 'rooms.py'), ROOMS.join('\n') + '\n');
   fs.writeFileSync(path.join(repo, 'LICENSE'), 'The MIT License (MIT)\n');
   git('add', '.'); git('commit', '-q', '-m', 'one'); git('tag', 'v1.0.0'); commit = git('rev-parse', 'HEAD');
 });
@@ -30,12 +33,14 @@ afterAll(async () => { await browser?.close(); fs.rmSync(dir, { recursive: true,
 
 const FACTS = {
   commit: '', command: 'python door.py', way: [0, 1], network: null as unknown, calls: [{ name: 'door', depth: 1 }, { name: 'hall', depth: 2 }],
-  door: { file: 'door.py', lit: [2], path: ['door'], from: { file: 'main.py', line: 9 } }, hall: { file: 'hall.py', lit: [2, 4], path: ['door', 'hall'], from: { file: 'door.py', line: 2 } },
+  door: { func: 0, file: 'door.py', lit: [2], path: ['door'], from: { file: 'main.py', line: 9 } }, hall: { func: 1, file: 'hall.py', lit: [2, 4], path: ['door', 'hall'], from: { file: 'door.py', line: 2 } },
+  room: { func: 2, file: 'rooms.py', lit: [2], path: ['room'], from: { file: 'main.py', line: 9 } }, desk: { func: 3, file: 'rooms.py', lit: [5, 7], path: ['room', 'desk'], from: { file: 'rooms.py', line: 2 } },
+  funcs: [{ name: 'door', file: 'door.py', lines: [2] }, { name: 'hall', file: 'hall.py', lines: [2, 3, 4] }, { name: 'room', file: 'rooms.py', lines: [2] }, { name: 'desk', file: 'rooms.py', lines: [5, 7] }, { name: 'lamp', file: 'rooms.py', lines: [6] }],
 };
 function plan(change: (p: ShortPlan, act: any, facts: typeof FACTS) => void = () => {}): string {
   const at = fs.mkdtempSync(path.join(dir, 'plan-')), facts = structuredClone({ ...FACTS, commit });
   const act = {
-    kind: 'ran', beats: [1, 7] as [number, number], commit: '@commit', command: '@command', calls: '@calls', way: '@way', network: '@network', first: '@door',
+    kind: 'ran', beats: [1, 7] as [number, number], commit: '@commit', command: '@command', calls: '@calls', way: '@way', network: '@network', first: '@door', funcs: '@funcs',
     stops: [
       { beat: 3, code: { file: 'door.py', ranges: [{ from: 1, to: 2, expect: [...DOOR] }] }, stop: '@door' },
       { beat: 4, code: { file: 'hall.py', ranges: [{ from: 1, to: 4, expect: [...HALL] }] }, stop: '@hall' },
@@ -74,6 +79,17 @@ describe('short: a recorded run', () => {
     expect(says((_, act) => { act.stops[1].stop = '@door'; })).toBe('"@door" was recorded in door.py, and the plan shows hall.py for it');
     // the same file is not enough: a call that ran none of the lines shown is another function's
     expect(says((_, __, facts) => { facts.hall.lit = [9, 10]; })).toBe('"@hall" ran none of the lines the plan shows for it in hall.py');
+  });
+
+  it('refuses a stop that shows a line of another function, or of one inside it, naming the line and whose it is', () => {
+    const show = (stop: string, ...lines: [number, number][]) => says((_, act) => { act.stops[1] = { beat: 4, stop, code: { file: 'rooms.py', ranges: lines.map(([from, to]) => ({ from, to, expect: ROOMS.slice(from - 1, to) })) } }; });
+    // the blank line, the function's own `def` and a line of its own that didn't run are nobody else's
+    expect(show('@room', [1, 3])).toBe('accepted');
+    expect(show('@desk', [4, 5], [7, 7])).toBe('accepted');
+    expect(show('@room', [1, 2], [7, 7])).toContain('"@room" is shown with rooms.py line 7, which is code of desk, not of room');
+    expect(show('@desk', [4, 7])).toContain('"@desk" is shown with rooms.py line 6, which is code of lamp, not of desk');
+    // facts that can't tell are refused, not taken as "nobody's"
+    expect(says((_, __, facts) => { delete (facts.hall as { func?: number }).func; })).toContain('"@hall" must say which of the facts\' "funcs" is its own');
   });
 
   it('holds the first card to the recording: its lines ran, in the call the count starts from', () => {
