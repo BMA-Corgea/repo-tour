@@ -554,12 +554,12 @@
         const shade = (line) => { const on = c.on(line); return on === null ? 0 : ramp(t, on, 0.3, out); };
         // the reader's place goes down the lines that ran, over and over, and never rests on one that didn't;
         // where the call goes out to the network, it stays on that line
-        const leaves = network && c.lit.includes(network.line), pass = 1.3, now = t < c.done ? null : leaves ? network.line : c.lit[Math.floor(clamp(((t - c.done) % pass) / pass, 0, 0.999) * c.lit.length)];
+        const leaves = network && c.file === network.file && c.lit.includes(network.line), pass = 1.3, now = t < c.done ? null : leaves ? network.line : c.lit[Math.floor(clamp(((t - c.done) % pass) / pass, 0, 0.999) * c.lit.length)];
         codeCard(y, a, () => null, c.rows, { ran: shade, now });
         const foot = y + c.h + 26, dims = c.rows.some((r) => !r.gap && r.text.trim() && c.on(r.line) === null);
         box(20, foot - 13, 15, 15, 3, { fill: C.gold, a }); say('ran', 42, foot, { px: 17, a });
         if (dims) { box(92, foot - 13, 15, 15, 3, { fill: C.dim, a }); say("didn't run", 114, foot, { px: 17, fill: C.soft, a }); }
-        if (network && c.ran.includes(network.line) && c.code.flat().some((l) => l.n === network.line)) {
+        if (leaves) {
           const k = ramp(t, c.done, 0.5) * a, ny = foot + 26, run = ((t - c.done) % 1.2) / 1.2;
           for (let d = 0; d < 6; d++) box(24 + ((d / 6 + run) % 1) * 120, ny + 22, 8, 8, 4, { fill: C.sky, a: k });
           box(162, ny, 288, 52, 10, { fill: '#0d2436', stroke: C.sky, a: k });

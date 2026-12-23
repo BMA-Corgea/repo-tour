@@ -73,21 +73,23 @@ function checkRanges(ranges: unknown[]): void {
 }
 
 /**
- * A picture of a recorded run (T-115): each stop brings its own code, and what ran is never the plan's word. The lines
- * that ran, the calls and the commit they were recorded at must be `"@name"`, from the facts.
+ * A picture of a recorded run (T-115): each stop brings its own code, and what ran is never the plan's word. The calls
+ * and the commit they were recorded at must be `"@name"`, from the facts. So must the one recorded stop that each stop
+ * names: its lines, path and caller all come from there, so they can't be mixed. `first` is the one the first card shows.
  */
 function checkRan(act: Record<string, unknown>): void {
   const measured = (o: Record<string, unknown>, k: string, what: string): void => {
     if (typeof o[k] !== 'string' || !(o[k] as string).startsWith('@')) refuse(`${what}: "${k}" must come from the recording, as "@name" in the facts`);
   };
-  for (const k of ['commit', 'command', 'calls', 'way', 'network']) measured(act, k, 'act "ran"');
+  for (const k of ['commit', 'command', 'calls', 'way', 'network', 'first']) measured(act, k, 'act "ran"');
   if (!Array.isArray(act.stops) || !act.stops.length) return refuse('act "ran" needs its "stops"');
   for (const s of act.stops as unknown[]) {
     if (!isObj(s) || !Number.isInteger(s.beat)) return refuse('each stop of act "ran" needs the "beat" it comes in');
     const code = s.code;
     if (!isObj(code) || !isText(code.file) || !Array.isArray(code.ranges) || !code.ranges.length) return refuse('each stop of act "ran" needs "code" with a "file" and its "ranges"');
     checkRanges(code.ranges);
-    for (const k of ['ran', 'path', 'from']) measured(s, k, 'a stop of act "ran"');
+    measured(s, 'stop', 'a stop of act "ran"');
+    for (const k of ['ran', 'path', 'from', 'file']) if (k in s) refuse(`a stop of act "ran": "${k}" comes from the recorded stop it names; leave it out`);
   }
 }
 
@@ -236,6 +238,18 @@ export function captionsOf(beats: ShortBeat[]): ShortCaption[] {
   });
 }
 
+interface RecordedStop { file: string; lit: number[]; path: string[]; from: unknown }
+/** The one recorded stop a plan names, held to the code shown for it: the same file, and lines of that call. */
+function recordedStop(is: unknown, name: unknown, file: string, code: ShortLine[][]): RecordedStop {
+  const called = inert(String(name));
+  if (!isObj(is) || !isText(is.file)) return refuse(`the facts' "${called}" is not a recorded stop with its "file"`);
+  if (is.file !== file) refuse(`"${called}" was recorded in ${inert(is.file)}, and the plan shows ${inert(file)} for it`);
+  if (!Array.isArray(is.lit) || !is.lit.every(Number.isInteger)) refuse(`${inert(file)}: the facts must list the lines that ran, as whole numbers in "lit"`);
+  const stop = is as unknown as RecordedStop;
+  if (!code.flat().some((l) => stop.lit.includes(l.n))) refuse(`"${called}" ran none of the lines the plan shows for it in ${inert(file)}`);
+  return stop;
+}
+
 /** A plan file, checked against its repository: everything the voice and the page need. */
 export function prepareShort(planFile: string): PreparedShort {
   let text: string;
@@ -248,13 +262,23 @@ export function prepareShort(planFile: string): PreparedShort {
     try { facts = JSON.parse(fs.readFileSync(path.resolve(beside, plan.facts), 'utf8')); } catch { refuse(`cannot read the plan's facts, ${inert(String(plan.facts))}`); }
   }
   const acts = fillFacts(plan.acts, facts) as ShortPlan['acts'];
-  for (const act of acts) {
+  for (const [i, act] of acts.entries()) {
     if (act.kind !== 'ran') continue;
+    const named = plan.acts[i]!;                                      // as the plan wrote it, for the names it used
     if (act.commit !== plan.repo.commit) refuse(`the run was recorded at ${inert(String(act.commit)).slice(0, 7)}, and the plan pins ${plan.repo.commit.slice(0, 7)}`);
-    for (const s of act.stops as Record<string, unknown>[]) {
-      const { file } = s.code as ShortCode, lines = readCode(plan, path.resolve(beside, plan.repo.path), s.code as ShortCode);
-      if (!Array.isArray(s.ran) || !s.ran.every(Number.isInteger)) refuse(`${inert(file)}: the facts must list the lines that ran, as whole numbers`);
-      s.file = file; s.code = lines;
+    const net = act.network;
+    if (net !== null && !(isObj(net) && isText(net.file) && Number.isInteger(net.line))) refuse('the facts\' network needs the "file" and the "line" that made the connection, or is null');
+    // the first card says "this makes N calls", so its lines ran, in the call the count starts from
+    const first = recordedStop(act.first, named.first, plan.code.file, code), idle = code.flat().find((l) => l.text.trim() && !first.lit.includes(l.n));
+    if (idle) refuse(`the first card shows ${inert(plan.code.file)} line ${idle.n}, which didn't run in "${inert(String(named.first))}"`);
+    const start = (act.calls as { name?: unknown }[] | null)?.[0]?.name;
+    if (first.path?.at(-1) !== start) refuse(`the calls are counted from ${inert(String(start))}, and the first card shows "${inert(String(named.first))}"`);
+    delete act.first;
+    for (const [k, s] of (act.stops as Record<string, unknown>[]).entries()) {
+      const { file } = s.code as ShortCode, lines = readCode(plan, dir, s.code as ShortCode);
+      const is = recordedStop(s.stop, (named.stops as Record<string, unknown>[])[k]!.stop, file, lines);
+      delete s.stop;
+      Object.assign(s, { file, code: lines, ran: is.lit, path: is.path, from: is.from });
     }
   }
   const v = plan.voice ?? {};
