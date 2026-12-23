@@ -13,6 +13,7 @@ def never():
 
 def main():
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     node = Node()
     weakref.ref(node)
 

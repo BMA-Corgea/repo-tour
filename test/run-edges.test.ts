@@ -392,7 +392,7 @@ describe('the totals are true', () => {
     const t = await tour(PY, 'mixed.py', [], 40);
     const num = (re: RegExp): number[] => re.exec(t.html)!.slice(1).map((x) => Number(x.replace(/,/g, '')));
     const [kept, of, rest] = num(/keeps the first ([\d,]+) of those ([\d,]+) calls\. The other ([\d,]+) were only counted/);
-    expect([of, kept! + rest!]).toEqual([61, 61]);   // main and 60 ticks; the 60 lambdas have a line of their own
+    expect([kept, of, rest]).toEqual([20, 61, 41]);   // main and 60 ticks; the 60 lambdas have a line of their own, in what was kept too
     expect(t.html).toContain('60 calls of lambdas or generator expressions also ran');
   }, 30_000);
 
