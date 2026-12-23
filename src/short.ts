@@ -5,7 +5,7 @@
  * one MP4, 1080 x 1920, voiced and captioned, made by the motion kit's `narrate` and `clip.mjs` as they are.
  *
  * The code on screen is never the plan's. Each line is read from git at the commit the plan pins, and the plan also
- * says what it expects those lines to be: a plan whose words, tag or license don't match that commit is refused
+ * says what it expects those lines to be: a plan whose lines, version or license don't match that commit is refused
  * before anything is voiced or drawn. A number in a picture is `"@name"`, looked up in the plan's facts file (what
  * the measuring script beside the plan wrote), so a picture can't drift from what was measured.
  *
@@ -16,7 +16,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assetsDir } from './assets.js';
-import { ClipRefusal, runRecorder, type RecordRun } from './clip.js';
+import { checkHeld, ClipRefusal, runRecorder, type RecordRun } from './clip.js';
 import { embedJson } from './embed.js';
 import { inert } from './inert.js';
 
@@ -30,7 +30,7 @@ export interface ShortRange { from: number; to: number; expect: string[] }
 export interface ShortBeat { say: string; show?: string }
 export interface ShortPlan {
   format: string;
-  repo: { name: string; path: string; commit: string; tag?: string; version: string; license: { name: string; file: string; expect: string } };
+  repo: { name: string; path: string; commit: string; tag?: string; /** the tag's own, and only with a tag */ version?: string; license: { name: string; file: string; expect: string } };
   code: { file: string; ranges: ShortRange[] };
   voice?: { voice?: string; speed?: number; gap?: number; names?: Record<string, string[]> };
   facts?: string;
@@ -41,8 +41,10 @@ export interface ShortLine { n: number; text: string }
 /** One caption: from word `word` of beat `beat` (both from 0). */
 export interface ShortCaption { beat: number; word: number; text: string }
 export interface PreparedShort {
-  name: string; version: string; commit: string; license: string; file: string;
-  /** the lines on screen, by range; between two ranges the page shows a gap mark */
+  /** where the repository is on this machine; never put in the page */
+  repo: string;
+  name: string; /** '' when the plan names no tag */ version: string; commit: string; license: string; file: string;
+  /** the lines on screen, by range; between two ranges lines are left out, and the page shows a gap mark */
   code: ShortLine[][];
   acts: ShortPlan['acts'];
   captions: ShortCaption[];
@@ -62,9 +64,10 @@ export function parsePlan(text: string): ShortPlan {
   if (!isObj(p) || p.format !== SHORT_FORMAT) return refuse(`the plan's "format" must be "${SHORT_FORMAT}"`);
   const { repo, code, beats, acts } = p;
   if (!isObj(repo)) return refuse('the plan has no "repo"');
-  for (const k of ['name', 'path', 'commit', 'version']) if (!isText(repo[k])) refuse(`the plan has no "repo.${k}"`);
+  for (const k of ['name', 'path', 'commit']) if (!isText(repo[k])) refuse(`the plan has no "repo.${k}"`);
   if (!/^[0-9a-f]{40}$/.test(repo.commit as string)) refuse('"repo.commit" must be a full commit id (40 characters), so the lines can never move');
   if (repo.tag !== undefined && !isText(repo.tag)) refuse('"repo.tag" must be a tag\'s name');
+  if (repo.version !== undefined && !isText(repo.version)) refuse('"repo.version" must be the version the tag names');
   if (!isObj(repo.license) || !['name', 'file', 'expect'].every((k) => isText((repo.license as Record<string, unknown>)[k]))) {
     refuse('"repo.license" needs "name", "file" and "expect" (words the license file holds)');
   }
@@ -91,37 +94,102 @@ export function parsePlan(text: string): ShortPlan {
     next = end + 1;
   }
   if (next !== beats.length + 1) return refuse(`the acts cover beats 1 to ${next - 1}, and the plan has ${beats.length}`);
+  if ((acts.at(-1) as { kind: string }).kind !== 'end') return refuse('the last act must be "end", the card that says the voice is synthetic');
   return p as unknown as ShortPlan;
 }
 
+/**
+ * One git read, or null. A local replace ref would answer with another object than the one asked for, so they are off.
+ * So is fetching what the repository lacks, which runs a command its own config names: GIT_NO_LAZY_FETCH, and no
+ * transport allowed, for a git too old to know that name.
+ */
 function git(repo: string, args: string[]): string | null {
   try {
-    return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 });
+    return execFileSync('git', ['--no-replace-objects', '-C', repo, ...args], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28, env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
+    });
   } catch { return null; }
 }
 
 /**
+ * The versions a tag names: itself, and what is left after a `v` or a prefix the tag carries (`name@1.2.3`,
+ * `release-1.2.3`), with or without a `v`. Only a whole number counts: `v1.0.0-2` is not version 2.
+ */
+export function versionsOf(tag: string): string[] {
+  const at = tag.lastIndexOf('@'), name = tag.slice(0, Math.max(0, at));
+  if (/(?:^|[^a-z0-9])v?\d/i.test(name)) return [tag];        // a number before the @ may be the version itself
+  const bare = /^(?:\D*[^\da-z])?v?(\d.*)$/i.exec(tag.slice(at + 1))?.[1];
+  return bare ? [...new Set([tag, bare, `v${bare}`])] : [tag];
+}
+
+/** What each license says that no other here does, and what a file that says so and is yet another license adds. */
+const LICENSES: { names: string[]; says: RegExp[]; not?: RegExp }[] = [
+  { names: ['MIT'], says: [/permission is hereby granted, free of charge, to any person obtaining a copy/, /this permission notice (?:\(including the next paragraph\) )?shall be included in all copies or substantial portions/], not: /shall be used for good, not evil|except as contained in this notice/ },
+  { names: ['ISC'], says: [/permission to use, copy, modify, and(?:\/or)? distribute this software for any purpose with or without fee is hereby granted, provided that/] },
+  { names: ['BSD-2', 'BSD-2-Clause'], says: [/redistribution and use in source and binary forms, with or without modification, are permitted/, /redistributions in binary form must reproduce/], not: /endorse or promote|acknowledge?ment|no express or implied licenses/ },
+  { names: ['BSD-3', 'BSD-3-Clause'], says: [/redistribution and use in source and binary forms, with or without modification, are permitted/, /redistributions in binary form must reproduce/, /endorse or promote/], not: /acknowledge?ment|no express or implied licenses/ },
+  { names: ['Apache-2.0'], says: [/apache license,? version 2\.0, january 2004/, /grant of patent license/] },
+  { names: ['MPL-2.0'], says: [/mozilla public license,? version 2\.0/, /each contributor hereby grants you/] },
+  { names: ['GPL-2.0'], says: [/gnu general public license version 2, june 1991/] },
+  { names: ['GPL-3.0'], says: [/gnu general public license version 3, 29 june 2007/] },
+  { names: ['LGPL-2.1'], says: [/gnu lesser general public license version 2\.1, february 1999/] },
+  { names: ['LGPL-3.0'], says: [/gnu lesser general public license version 3, 29 june 2007/] },
+  { names: ['AGPL-3.0'], says: [/gnu affero general public license version 3, 19 november 2007/] },
+];
+
+/** Which of the licenses above a file's text is: every one it reads as, so a file that holds two is neither. */
+export function licensesIn(text: string): string[] {
+  const t = text.toLowerCase().replace(/\s+/g, ' ');
+  if (/commons clause/.test(t)) return [];                       // a license with a condition added is no longer that license
+  return LICENSES.filter((l) => l.says.every((s) => s.test(t)) && !l.not?.test(t)).map((l) => l.names[0]!);
+}
+
+/** Characters that change the order text is read in on screen, and leave its bytes alone. */
+const TURNS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+/**
  * The plan's lines, read from git at its commit, never from the plan or the working tree. Refused when the commit or
- * file isn't there, when the tag names another commit, when the license file lacks the words expected of it, or when
- * any line differs from what the plan expects.
+ * file isn't there, when the tag names another commit or another version, when the license file is not the license
+ * named, or when any line differs from what the plan expects. Two ranges with nothing between them come back as one.
  */
 export function readCode(plan: ShortPlan, repoDir: string): ShortLine[][] {
-  const { commit, tag, license } = plan.repo, at = commit.slice(0, 7);
-  if (git(repoDir, ['cat-file', '-e', `${commit}^{commit}`]) === null) refuse(`${inert(repoDir)} has no commit ${at}`);
-  if (tag !== undefined) {
+  const { commit, tag, version, license } = plan.repo, at = commit.slice(0, 7);
+  const kind = git(repoDir, ['cat-file', '-t', commit])?.trim();
+  if (kind !== 'commit') refuse(kind ? `${at} is a ${inert(kind)}, not a commit; pin the commit itself` : `${inert(repoDir)} has no commit ${at}`);
+  if (tag === undefined) {
+    if (version !== undefined) refuse(`version ${inert(version)} can't be shown: the plan names no tag for it; name the tag, or leave "repo.version" out to show only the commit`);
+  } else {
+    if (git(repoDir, ['check-ref-format', `refs/tags/${tag}`]) === null) refuse(`${inert(tag)} is not a tag's name`);
     const is = git(repoDir, ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/tags/${tag}^{commit}`])?.trim();
     if (is !== commit) refuse(`tag ${inert(tag)} is ${is ? `commit ${is.slice(0, 7)}` : `not in ${inert(repoDir)}`}, and the plan pins ${at}`);
+    if (version !== undefined && !versionsOf(tag).includes(version)) refuse(`version ${inert(version)} is not what tag ${inert(tag)} says; it may be shown as ${versionsOf(tag).map(inert).join(', ')}`);
   }
-  const show = (file: string): string => git(repoDir, ['cat-file', 'blob', `${commit}:${file}`]) ?? refuse(`${inert(file)} is not a file at commit ${at}`);
-  if (!show(license.file).includes(license.expect)) refuse(`${inert(license.file)} at ${at} doesn't say "${inert(license.expect)}", so the license can't be shown as ${inert(license.name)}`);
-  const lines = show(plan.code.file).split(/\r?\n/);
-  return plan.code.ranges.map((r) => r.expect.map((want, i) => {
-    const n = r.from + i, is = lines[n - 1];
-    if (is !== want) {
-      refuse(`${inert(plan.code.file)} line ${n} at ${at} is not what the plan expects\n  the plan: ${inert(want)}\n  the file: ${is === undefined ? '(no such line)' : inert(is)}`);
-    }
-    return { n, text: is! };
-  }));
+  const show = (file: string): string => {
+    // a link's own text is only where it points, so the entry has to be a file, under the name that is shown
+    const [, mode, type, id, name] = /^(\d+) (\w+) (\w+)\t([^\0]*)\0$/.exec(git(repoDir, ['ls-tree', '-z', '--full-tree', commit, '--', file]) ?? '') ?? [];
+    if (mode === '120000') refuse(`${inert(file)} is a link at commit ${at}; name the file it leads to`);
+    return (type === 'blob' && name === file ? git(repoDir, ['cat-file', 'blob', id!]) : null) ?? refuse(`${inert(file)} is not a file at commit ${at}`);
+  };
+  if (!LICENSES.some((l) => l.names.includes(license.name))) refuse(`the license "${inert(license.name)}" is not one that can be checked; these can: ${LICENSES.map((l) => l.names[0]).join(', ')}`);
+  const text = show(license.file), found = licensesIn(text);
+  if (found.length !== 1 || !LICENSES.find((l) => l.names[0] === found[0])!.names.includes(license.name)) {
+    refuse(`${inert(license.file)} at ${at} reads as ${found.length ? found.join(' and ') : 'no license known here'}, so the license can't be shown as ${inert(license.name)}`);
+  }
+  if (!text.includes(license.expect)) refuse(`${inert(license.file)} at ${at} doesn't say "${inert(license.expect)}", so the license can't be shown as ${inert(license.name)}`);
+  const lines = show(plan.code.file).split(/\r?\n/), out: ShortLine[][] = [];
+  for (const shown of [plan.repo.name, tag ?? '', plan.code.file]) if (TURNS.test(shown)) refuse(`${inert(shown)} holds a character that changes the order it reads in on screen`);
+  for (const r of plan.code.ranges) {
+    const read = r.expect.map((want, i) => {
+      const n = r.from + i, is = lines[n - 1];
+      if (is !== want) {
+        refuse(`${inert(plan.code.file)} line ${n} at ${at} is not what the plan expects\n  the plan: ${inert(want)}\n  the file: ${is === undefined ? '(no such line)' : inert(is)}`);
+      }
+      if (TURNS.test(is!)) refuse(`${inert(plan.code.file)} line ${n} at ${at} holds a character that changes the order it reads in, so the screen would not show it as it is`);
+      return { n, text: is! };
+    });
+    if (out.at(-1)?.at(-1)?.n === r.from - 1) out.at(-1)!.push(...read); else out.push(read);
+  }
+  return out;
 }
 
 /** Every `"@a.b"` in a picture's settings, looked up in the measured facts. */
@@ -162,14 +230,15 @@ export function prepareShort(planFile: string): PreparedShort {
   try { text = fs.readFileSync(planFile, 'utf8'); } catch { return refuse(`cannot read the plan ${inert(planFile)}`); }
   const plan = parsePlan(text);
   const beside = path.dirname(path.resolve(planFile));
-  const code = readCode(plan, path.resolve(beside, plan.repo.path));
+  const dir = path.resolve(beside, plan.repo.path), code = readCode(plan, dir);
   let facts: unknown = {};
   if (plan.facts !== undefined) {
     try { facts = JSON.parse(fs.readFileSync(path.resolve(beside, plan.facts), 'utf8')); } catch { refuse(`cannot read the plan's facts, ${inert(String(plan.facts))}`); }
   }
   const v = plan.voice ?? {};
   return {
-    name: plan.repo.name, version: plan.repo.version, commit: plan.repo.commit, license: plan.repo.license.name, file: plan.code.file, code,
+    repo: git(dir, ['rev-parse', '--show-toplevel'])?.replace(/\n$/, '') || dir,
+    name: plan.repo.name, version: plan.repo.version ?? plan.repo.tag ?? '', commit: plan.repo.commit, license: plan.repo.license.name, file: plan.code.file, code,
     acts: fillFacts(plan.acts, facts) as ShortPlan['acts'],
     captions: captionsOf(plan.beats),
     script: {
@@ -189,7 +258,7 @@ export function shortPage(short: PreparedShort, timings: ShortTimings): string {
   const dir = path.join(assetsDir(), 'short');
   const faces = FONTS.map(([family, weight, file]) => `@font-face{font-family:"${family}";font-weight:${weight};src:url(data:font/woff2;base64,${
     fs.readFileSync(path.join(dir, 'fonts', file)).toString('base64')}) format("woff2")}`).join('\n');
-  const { script: _, ...data } = short;
+  const { script: _script, repo: _repo, ...data } = short;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>repo-tour short</title>
 <style>
@@ -200,6 +269,23 @@ ${fs.readFileSync(path.join(dir, 'short.css'), 'utf8')}</style></head>
 <script>${fs.readFileSync(path.join(dir, 'short.js'), 'utf8').replace(/<\/script/gi, '<\\/script')}</script>
 </body></html>
 `;
+}
+
+/** The file that says a folder is `short`'s own, written before anything else, and all that `short` writes there. */
+const MARK = '.repo-tour-short';
+const SHORT_OWN = new Set([MARK, 'script.json', 'short.html', 'voice', 'clip.mp4', 'clip.json', 'clip-sheet.png', 'clip-frames']);
+
+/**
+ * The folder, made ready to write in: new, empty, or one an earlier `short` made (it holds the mark). Its names are
+ * common ones, so in any other folder a script.json may be somebody's, and nothing there is touched.
+ */
+export function claimOut(out: string): void {
+  checkHeld(out, SHORT_OWN, (held) => (held.includes(MARK) ? [] : held));
+  checkHeld(path.join(out, 'voice'), null, () => []);
+  try {
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, MARK), 'The clip files in this folder are made by repo-tour short, which writes over them.\n');
+  } catch (e) { refuse(`--out ${inert(out)} cannot be written (${inert(String((e as NodeJS.ErrnoException).code ?? (e as Error).message))})`); }
 }
 
 export interface VoicedShort { dir: string; timings: ShortTimings; reused: boolean }

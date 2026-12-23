@@ -101,7 +101,7 @@
   const room = Math.floor((W - 40) / 8.4) - `:${lineList} @ 1234567`.length;
   let place = D.file; while (place.length > room && /[/]/.test(place.replace(/^…[/]/, ''))) place = `…/${place.replace(/^…[/]/, '').replace(/^[^/]*[/]/, '')}`;
   function credit(t) {
-    const w = say(`${D.name} ${D.version}`, 20, 86, { px: 17, fill: C.text });
+    const w = say(D.version ? `${D.name} ${D.version}` : D.name, 20, 86, { px: 17, fill: C.text });
     say(`${D.license} license`, 20 + w + 12, 86, { px: 15, fill: C.soft, small: true });
     say(`${place}:${lineList} @ ${D.commit.slice(0, 7)}`, 20, 107, { px: 14, fam: MONO, fill: C.soft, small: true });
     box(20, 116, W - 40, 3, 1.5, { fill: C.line }); box(20, 116, (W - 40) * clamp(t / DUR), 3, 1.5, { fill: C.gold });
