@@ -54,6 +54,23 @@ const goTo = (p: Page, name: string): Promise<void> => p.evaluate(async (want) =
 }, name);
 
 describe('the page of a run', () => {
+  it('says how many calls into other packages its list leaves out', async () => {
+    const lib = path.join(dir, 'lib');
+    fs.mkdirSync(lib);
+    fs.writeFileSync(path.join(lib, 'nine.py'), [...'abcdefghi'].map((n) => `def ${n}():\n    return 1\n`).join('\n'));
+    const repo = path.join(dir, 'till', 'edge');
+    const view = path.join(dir, 'nine.html');
+    await runTour({ repo, cwd: repo, ask: null, view, values: false, stdio: 'pipe', command: ['python3', 'calls_out.py'], env: { ...process.env, PYTHONPATH: lib } });
+    const { page, errors } = await open(1440, 900);
+    await page.goto(pathToFileURL(view).href);
+    await goTo(page, 'main');
+    const list = await page.locator('dd', { hasText: 'nine.a' }).innerText();
+    expect(list.match(/nine\.\w/g)).toHaveLength(6);
+    expect(list).toMatch(/\band 3 more$/);
+    expect(errors).toEqual([]);
+    await page.context().close();
+  }, 30_000);
+
   it('moves with Next, Back, the arrow keys, the list and the tags', async () => {
     const { page, errors } = await open(1440, 900);
     expect(await title(page)).toBe('checkout');

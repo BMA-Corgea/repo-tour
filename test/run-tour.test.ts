@@ -243,6 +243,7 @@ describe('values are shown safely', () => {
       ['python -um pytest +1', 'python', '-umpytest', 'hunter2'],
       ['python -c +1', 'python', '-c', 'login("hunter2")'], ['python -c +1', 'python', '-chunter2'], ['python - +1', 'python', '-', 'hunter2'],
       ['python +2', 'python', '--hunter2', 'app.py'], ['python +2', 'python', '-khunter2', 'app.py'],
+      ['python +2', 'python', '-uhunter2', 'app.py'],   // it starts like Python's own -u
       // what a launcher does with its arguments isn't known here, so only its own name is safe to show
       ['env +4', 'env', 'PYSPARK_PYTHON=/usr/bin/python3', 'STRIPE_SK=hunter2live', 'python3', 'nest.py'],
       ['uv +7', 'uv', 'run', '--python', 'python3.12', '--index', 'https://hunter2/python', 'python', 'app.py'],
@@ -330,7 +331,9 @@ describe('when there is nothing to tour it says why', () => {
     expect(node.say.join(' ')).toContain('Python programs only');
     const none = await tourOf({ command: ['no-such-program-t115'] });
     expect([none.code, none.page]).toEqual([127, null]);
-    expect(none.say.join(' ')).toContain('no such program');
+    expect(none.say.join(' ')).toContain('could not start no-such-program-t115: no such program');
+    const set = await tourOf({ command: ['STRIPE_SK=hunter2live', PY, 'app.py'] });   // as a shell would take it: here it is no program
+    expect([set.code, set.page, set.say]).toEqual([127, null, ['could not start STRIPE_SK=: no such program']]);
     const idle = await tourOf({ command: [PY, '-c', 'print(1)'] });
     expect([idle.code, idle.page]).toEqual([0, null]);
     expect(idle.say.join(' ')).toContain('no function in');
