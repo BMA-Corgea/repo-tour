@@ -66,8 +66,9 @@ import { buildPrPlan } from './prplan.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
-import { prepareClip, repoOfPage, spoken, findRecorder, runClip, ClipRefusal } from './clip.js';
+import { prepareClip, repoOfPage, spoken, findRecorder, runClip, outDir, ClipRefusal } from './clip.js';
 import { narrate as narrateStop } from './narrate.js';
+import { prepareShort, voiceShort, shortPage, recordShort, SHORT_FPS, SHORT_MAX_S } from './short.js';
 import {
   voiceStops, voiceLine, knownNames, defaultNarrate, voiceCacheDir, rewordPrompt, parseRewords, REWORD_TIMEOUT_MS, savedTourServes, voiceRecord, pageVoices, voiceFolderFor, writeVoiceBeside, INLINE_BUDGET,
   type VoiceResult, type BesideFile, type PageVoice,
@@ -340,6 +341,20 @@ const USAGE: CommandUsage[] = [
       '                      (default: ~/Videos/repo-tour/<repo>-stops-A-B/)',
       '  --fps N             frames a second (default 15)',
       '  --width PX          the page\'s width in CSS pixels, recorded at twice that (default 960)',
+    ],
+  },
+  {
+    names: ['short'],
+    usage: 'repo-tour short <plan.json> --out DIR',
+    line: ['repo-tour short <plan.json> --out DIR                   a plan as one voiced, captioned phone clip'],
+    more: [
+      'One phone clip from a plan: 1080 x 1920, 30 fps, under a minute, voiced, with captions. The code on',
+      'screen is read from git at the commit the plan names, and a plan whose lines differ from that commit',
+      'is refused. Needs the motion kit\'s narrate and clip.mjs (or their paths in REPO_TOUR_NARRATE and',
+      'REPO_TOUR_CLIP).',
+      '',
+      '  <plan.json>         the plan: the repository and commit, the lines, the words and the pictures',
+      '  --out DIR           the folder for the clip, its contact sheet and its voice, under your home folder',
     ],
   },
   {
@@ -684,6 +699,46 @@ async function main(): Promise<void> {
     fs.writeFileSync(libPath, renderLibrary(tours, heads, Date.now()));
     console.log(libPath);
     return;
+  }
+
+  if (args.command === 'short') {
+    // T-114: a plan in, one phone clip out. A plan that can't be shown as it says is one line or three, and exit 2.
+    try {
+      if (args.target === '.') throw new ClipRefusal('name a plan: repo-tour short <plan.json> --out DIR');
+      if (!args.out) throw new ClipRefusal('--out needs a folder');
+      const short = prepareShort(args.target);
+      const out = outDir({ out: args.out, repoName: short.name, from: 1, to: 1 });
+      const recorder = findRecorder();
+      console.log(`\nrepo-tour short — ${inert(short.name)} ${inert(short.version)}`);
+      console.log(`  code               ${inert(short.file)} at ${short.commit.slice(0, 7)}: ${short.code.flat().length} lines, read from git, as the plan expects`);
+      fs.mkdirSync(out, { recursive: true });
+      const voice = await voiceShort(short, out, defaultNarrate());
+      const s = voice.timings.duration;
+      console.log(`  voice              ${spoken(s)}${voice.reused ? ', from the last run (the script is the same)' : ''}`);
+      if (s >= SHORT_MAX_S) throw new ClipRefusal(`the voice runs ${spoken(s)}, and a short stays under ${SHORT_MAX_S} s; say less`);
+      const page = path.join(out, 'short.html');
+      fs.writeFileSync(page, shortPage(short, voice.timings));
+      console.log(`  recording          ${Math.ceil(s * SHORT_FPS) + 1} frames, through the motion kit's clip.mjs; this takes minutes`);
+      const run = await recordShort(page, out, voice.dir, recorder);
+      if (run.stopped) {
+        console.error(`repo-tour short: stopped by ${run.stopped}; the recording was stopped with it`);
+        process.kill(process.pid, run.stopped);
+        return;
+      }
+      if (run.code !== 0 || !run.recorded) {
+        console.error('repo-tour short: no clip was made; the motion kit\'s clip.mjs said:');
+        for (const l of run.said) console.error(`  ${l}`);
+        process.exit(run.code === 1 ? 1 : 2);
+      }
+      console.log(`  clip               ${inert(run.recorded.clip)}`);
+      console.log(`  contact sheet      ${inert(run.recorded.sheet)}`);
+      console.log(`  recorded           ${run.recorded.frames ?? '?'} frames, ${inert(run.recorded.size ?? '?')}; decoded ${inert(run.recorded.decode ?? '?')}, in ${spoken(run.seconds)}\n`);
+      return;
+    } catch (err) {
+      if (!(err instanceof ClipRefusal)) throw err;
+      console.error(`repo-tour short: ${err.message}`);
+      process.exit(2);
+    }
   }
 
   if (args.command === 'clip') {
