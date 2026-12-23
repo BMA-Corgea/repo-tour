@@ -148,7 +148,7 @@ here and found via the reference table below.
   (`f75e340`, `7648e90`, ledger `ce096d9`). Every symbol carries state-map's `path::qualname` id, and `repo-tour pr
   --json` gives the PR tour plan as data. Why: Throughline's PR page is built on both. Built and tested in scratch
   clones only; `dist/` here was not rebuilt and lags the source. Not pushed (the owner's). T-108 to T-113 hold their
-  reviews' follow-ups; this repo's `.autodev/` is gitignored, so those tickets live only on this disk. RESUME: `/home/corgea/Desktop/Coding Projects/throughline/.autodev/foreman/2026-12-12/RESUME.md`.
+  reviews' follow-ups; this repo's `.autodev/` is gitignored, so those tickets live only on this disk. RESUME: `throughline/.autodev/foreman/2026-12-12/RESUME.md`.
 - 2026-12-09 **T-59, T-63 and T-67 complete** (merges `237dfab`, `50d71d5`, `6ba0f11`; accepted 2026-11-17, GA-24).
   Why: a repository's names print in the terminal as text, a hostile `.gitattributes` or cache file can't make
   repo-tour read without end, and the `.repo-tour/` cache is never written through a committed link. Their release
