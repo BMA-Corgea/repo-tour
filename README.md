@@ -91,6 +91,8 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
   programs the command starts.
 - Python hides from a recorder what runs while the recorder itself is at work. So a signal handler
   or a `__del__` can go unseen, and the error text of a Ctrl-C can name the recorder's own file.
+- In Python 3.9 and 3.10, threads that change one shared local variable can lose changes while any
+  tool traces them, so a total they share may differ from a plain run.
 - When a run ends suddenly, or something else takes over tracing, counts read "at least".
 
 ## Also

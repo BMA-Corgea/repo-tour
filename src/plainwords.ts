@@ -59,6 +59,13 @@ adapter application apply attach callable lay leftover blueprint border bracket 
 info iterable join lookup merge nest newline outer paragraph parenthesis parentheses password postprocess preprocess produce quote regex rejoin reindent retry rounded semicolon skip socket span statement status stop subcommand
 step stylesheet suffix swap tokenize trim underlying unquoted username vertical whichever callback certificate cookie credential proxy scheme host port tls hostname redirect hop pool verb usage wire
 yes yet yield you your zero ca
+accumulate acquire align ancestor approximate archive average await backoff ban banner because bold bought buffered busy button buy center centre cents chapter checksum
+chunked city click collapse colourful concurrent country customer deadline decrypt delivery deny descendant deserialise deserialize digest download drag eager eagerly
+encrypt estimate expiry exponential fancy fingerprint flatten focus forbid friend goes goodbye grace grant greet greeting grid guest hello hover instant invoice jitter
+lazily lazy locale margin median menu multiply neighbor neighbour nested nesting paid palette panel parallel patient percent pipe pixel plural polite pretty pricing
+quarter quota race rapid ratio receipt recover recovery refresh renew revoke roll sales salt scheduled scroll sell sentence shade shop shuffle sibling signed simultaneous
+simultaneously singular slowly sold splice squash stable stale styled subtotal subtract superclass survive tally tap theme thread threshold throttle tidy tolerance
+transaction translation triple unfold unlock unpaid unwrap unzip visitor vowel weigh welcome zip price
 `;
 const WORDS = new Set(BASE.split(/\s+/).filter(Boolean));
 

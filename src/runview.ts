@@ -27,6 +27,8 @@ export interface RunPage {
   /** when the command started */
   recordedAt: Date;
   python: string;
+  /** false when the run was recorded without values */
+  values: boolean;
   stops: RunStop[];
   rule: string;
   counts: RunCounts;
@@ -302,7 +304,7 @@ function inertAll<T>(v: T): T {
   return v;
 }
 
-function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
+function pageStop(s: RunStop, all: RunStop[], kept: boolean): Record<string, unknown> {
   const byCall = new Map(all.map((x, n) => [x.call, n]));
   const v = s.outcome.value;
   const least = Math.min(...all.map((x) => x.depth));
@@ -314,7 +316,7 @@ function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
       : s.via ? `${outsideName(s.via)}, line ${s.via.line}, outside this repository` : 'the command itself',
     fromCode: s.caller?.code ?? null,
     endName: s.outcome.how === 'returned' ? 'Returned' : s.outcome.how === 'raised' ? 'Raised' : 'Ended',
-    end: s.outcome.how === 'returned' ? v ?? 'values are turned off' : s.outcome.how === 'raised' ? v ?? 'an exception'
+    end: s.outcome.how === 'returned' ? v ?? (kept ? 'a value that was not kept (only a function\'s first 500 calls keep theirs)' : 'values are turned off') : s.outcome.how === 'raised' ? v ?? 'an exception'
       : s.outcome.how === 'closed' ? 'closed part-way' : s.outcome.how === 'unknown' ? 'at Python\'s recursion limit' : s.lazy || s.part ? 'with no ending recorded' : 'still open when the recording ended',
     endCode: v !== null,
     outs: [...new Set(s.outs.map((o) => `${o.module}.${o.name}, from line ${o.line}`))].slice(0, 6),
@@ -327,7 +329,7 @@ export function renderRunView(run: RunPage): string {
   const t = (s: string): string => escapeHtml(inert(s));
   const c = run.counts;
   const data = {
-    stops: run.stops.map((s) => inertAll(pageStop(s, run.stops))),
+    stops: run.stops.map((s) => inertAll(pageStop(s, run.stops, run.values))),
     // the source keeps its line breaks, which are the page's rows; every other control character is made visible
     files: run.files.map((f) => ({ path: inert(f.path), changed: f.changed, text: f.text.split(/\r\n|\r|\n/).map((l) => l.split('\t').map(inert).join('\t')).join('\n') })),
     code: run.code,

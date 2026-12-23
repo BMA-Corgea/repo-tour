@@ -104,6 +104,13 @@ describe('the run is the same with the recorder in it', () => {
     }));
   }, 60_000);
 
+  it('a time limit that runs out while the recorder writes still stops the program', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const got = await tour(py, 'limit.py');
+      expect([v, got.code, got.stdout, got.stderr]).toEqual([v, 0, 'stopped\n', '']);
+    }));
+  }, 60_000);
+
   it('an object goes when its last name does (Python 3.11 and later)', async () => {
     await Promise.all([...PYTHONS].filter(([v]) => Number(v.split('.')[1]) >= 11).map(async ([v, py]) => {
       const got = await tour(py, 'held.py');
@@ -143,11 +150,26 @@ describe('what is recorded is what happened', () => {
     }));
   }, 60_000);
 
+  it('keeps decorated functions whose body is only a docstring', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'bodiless.py');
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, expect.arrayContaining(['main', 'cli', 'other', 'Base.ready'])]);
+    }));
+  }, 60_000);
+
+  it('says that a value was not kept, not that values are turned off', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'past.py');
+      expect([v, t.by('step').end]).toEqual([v, 'a value that was not kept (only a function\'s first 500 calls keep theirs)']);
+    }));
+  }, 60_000);
+
   it('does not show code made while the program ran as lines of the file whose name it was given', async () => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const t = await tour(py, 'generated.py');
       expect([v, t.stdout]).toEqual([v, 'read by 0\n']);
       expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main']]);
+      expect(t.html).toContain('One call ran code that was made while the program ran');
     }));
   }, 60_000);
 
@@ -227,6 +249,20 @@ describe('a recording that is not whole says so', () => {
       expect(t.html).toContain('Python does not show the recorder a call of that kind');
       expect(t.html).toContain('threads below Python');
       expect([v, t.html.includes('At least')]).toEqual([v, true]);
+    }));
+  }, 60_000);
+
+  it.each([['signal'], ['weakref']])('names a handler set in other words: %s', async (how) => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'callbacks.py', [how]);
+      expect([v, t.html.includes('Python does not show the recorder a call of that kind')]).toEqual([v, true]);
+    }));
+  }, 60_000);
+
+  it('claims a whole count when a handler is only mentioned, never set, or is Python\'s own', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'nohandler.py');
+      expect([v, t.html.includes('Python does not show the recorder a call of that kind'), t.html.includes('None is left out.')]).toEqual([v, false, true]);
     }));
   }, 60_000);
 

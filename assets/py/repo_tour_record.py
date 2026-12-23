@@ -36,7 +36,8 @@ Rules it keeps, because the program must not notice it:
 What a program can still notice: an audit hook of its own sees this file's opens, and Python 3.9 and 3.10 keep a deleted
 argument until the next line, as they do under any trace function. Python runs a signal handler, or a __del__, that comes
 while a trace function runs without tracing it: such a call is not seen, and a handler that looks at its frame, or raises,
-shows this file's functions on the stack. If a signal handler raises while a trace function
+shows this file's functions on the stack. Before Python 3.11, threads that change one shared local variable can still lose
+changes, as they do under a trace function that does nothing. If a signal handler raises while a trace function
 runs, Python stops all tracing (the page says so), and 3.9 then names the last traced line in a traceback.
 """
 import sys
@@ -131,17 +132,19 @@ def _start():
     # Every repeat is bounded, so that a long value cannot make a pattern slow.
     WORDS = (r"(?:passw|passphrase|passcode|pass(?![a-z])|pwd|(?<![a-z])(?:pw|pin|otp|jwt|creds?)(?![a-z])"
              r"|secret|token(?!i[sz])|auth(?!or(?!i[sz]))|cookie|session|credential|bearer"
-             r"|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _\-])(?<!primary[ _\-])(?<!foreign[ _\-])key(?!board|word))")
+             r"|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _\-])(?<!foreign[ _\-])key(?!board|word))")
     SECRET = re.compile(WORDS, re.I)
     NAME = re.compile(r"[\w.\-]{1,80}:?\Z")
     LOGIN_FLAG = re.compile(r"(?:-u|--(?:[\w\-]+-)?user(?:name)?)\Z", re.I)
     URL_LOGIN = re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://)[^\r\n]*@", re.I)
     URL_CUT = re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://)[^\r\n/]*$", re.I)
-    BARE_LOGIN = re.compile(r"((?<![^\s\"'(\[{,=])(?!mailto:)[^\s:/@\"'<>=]{1,64}:)(?!//)[^\s\"'<>]{1,200}@(?=\w)", re.I)  # me:pw@host
-    NAMED = re.compile(r"(" + WORDS + r"(?![\w.\-]{0,60}\.py\b)[\w.\-]{0,60}[\\\"']{0,8}\s{0,8}(?:[=:](?!:)"
-                       r"|,\s{0,8}[\\\"']{1,8}(?:value|val|default|content|data)[\\\"']{1,8}\s{0,8}:)\s{0,8})[^\r\n]+", re.I)
+    BARE_LOGIN = re.compile(r"((?<![^\s\"'(\[{,=])(?!mailto:)[^\s:\"'<>=]{1,64}:)(?!//)[^\s\"'<>]{1,200}@(?=\w)(?!sha\d)", re.I)  # me:pw@host
+    NAMED = re.compile(r"(" + WORDS + r"(?![\w.\-]{0,60}\.py\b)[\w.\-]{0,60}[\\\"']{0,8}(?:\s{1,4}(?:for|of)\s{1,4}[\w.@\-]{1,60})?\s{0,8}(?:[=:](?!:)"
+                       r"|(?:,|\r?\n)\s{0,40}[\\\"']{0,8}(?:value|val|default|content|data)[\\\"']{0,8}\s{0,8}:)\s{0,8})[^\r\n]+", re.I)
     FLAG = re.compile(r"((?<![\w\-])--?[\w\-]{0,60}?" + WORDS + r"[\w\-]{0,60}[\"',]{0,4}\s{1,8})(?!--|-\w(?:\s|$))[^\r\n]+", re.I)
-    TAGGED = re.compile(r"(<[^<>\s/]{0,60}?" + WORDS + r"[^<>]{0,100}>)[^<\r\n]+", re.I)  # <password>...
+    TAGGED = re.compile(r"(<[^<>\s/]{0,60}?" + WORDS + r"[^<>]{0,100}>)(?:<!\[CDATA\[)?[^<\r\n]+", re.I)  # <password>...
+    BEFORE = re.compile(r"((?<!\w)(?:value|val|default|content|data)[\\\"']{0,8}\s{0,8}:\s{0,8})[^\r\n]{1,200}?"
+                        r"(?=(?:,|\r?\n)\s{0,40}[\\\"']{0,8}(?:name|key)[\\\"']{0,8}\s{0,8}:[\\\"'\s]{0,8}[\w.\-]{0,60}?" + WORDS + ")", re.I)
     HOLDS = re.compile(r"(?:value|val|default|content|data)\Z", re.I)
     LOGIN = re.compile(r"((?<![\w\-])(?:-u|--(?:[\w\-]{1,60}-)?user(?:name)?)[\s=]{0,8}[\"']?[^\s:=\"']{1,200}:)[^\s]+", re.I)
     TOLD = re.compile(r"(" + WORDS + r"\w{0,40}\s{1,8}(?:(?:is|was)\s{1,8})?[\"']?)(?:(?=\S{0,200}\d)\S{4,}"
@@ -167,7 +170,7 @@ def _start():
         if "@" in s:
             s = BARE_LOGIN.sub(hide_bare, s)
         if SECRET.search(s) is not None:
-            s = TOLD.sub(hide, FLAG.sub(hide, NAMED.sub(hide, TAGGED.sub(hide, s))))
+            s = TOLD.sub(hide, FLAG.sub(hide, NAMED.sub(hide, BEFORE.sub(hide, TAGGED.sub(hide, s)))))
         s = SHAPED.sub(HIDDEN, SCHEME.sub(hide_scheme, LOGIN.sub(hide, s)))
         return s[:-64] if cut else s  # a secret cut short at the window's edge has lost its shape
 
@@ -287,6 +290,12 @@ def _start():
     notes = []
     state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "loose": False, "dropped": False, "rows": 0, "due": 0.0, "full": FLUSH}
 
+    def from_program(e):
+        """Whether a signal handler (or an audit hook) of the program raised this: a TimeoutError is an OSError too.
+
+        The recorder's own come straight from a function written in C, so nothing stands below the frame that caught it."""
+        return isinstance(e, OSError) and e.__traceback__ is not None and e.__traceback__.tb_next is not None
+
     def flush(wait=False):
         # the file is opened by name each time: a program that closes every descriptor cannot make this write elsewhere
         if not (lock.acquire(True, 5) if wait else lock.acquire(False)):
@@ -314,7 +323,9 @@ def _start():
             state["full"] = FLUSH
             now = _clock()
             state["due"] = now + min(0.25, 20 * (now - began))
-        except (RecursionError, OSError):  # no room, no descriptor, no space: later, perhaps
+        except (RecursionError, OSError) as e:  # no room, no descriptor, no space: later, perhaps
+            if from_program(e):
+                raise
             state["full"] = len(buf) + FLUSH
             state["due"] = _clock() + 0.25
         finally:
@@ -356,7 +367,9 @@ def _start():
     def source_of(path):
         try:
             fd = _open(path, _READ)
-        except OSError:
+        except OSError as e:
+            if from_program(e):
+                raise
             return None
         try:
             parts, size = [], 0
@@ -367,7 +380,9 @@ def _start():
                 parts.append(b)
                 size += len(b)
             return None
-        except OSError:
+        except OSError as e:
+            if from_program(e):
+                raise
             return None
         finally:
             _close(fd)

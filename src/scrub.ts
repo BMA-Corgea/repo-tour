@@ -9,13 +9,14 @@ import path from 'node:path';
 // The same rules as the recorder's. Whatever follows a secret's name is hidden to the end of its line.
 // Every repeat is bounded, so that a long text cannot make a pattern slow.
 const WORDS = '(?:passw|passphrase|passcode|pass(?![a-z])|pwd|(?<![a-z])(?:pw|pin|otp|jwt|creds?)(?![a-z])|secret|token(?!i[sz])|auth(?!or(?!i[sz]))'
-  + '|cookie|session|credential|bearer|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _-])(?<!primary[ _-])(?<!foreign[ _-])key(?!board|word))';
+  + '|cookie|session|credential|bearer|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _-])(?<!foreign[ _-])key(?!board|word))';
 const SECRET = new RegExp(WORDS, 'i');
 const URL_LOGIN = /(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^\r\n]*@/gi;
-const BARE_LOGIN = /((?<![^\s"'([{,=])(?!mailto:)[^\s:/@"'<>=]{1,64}:)(?!\/\/)[^\s"'<>]{1,200}@(?=\w)/gi;   // me:pw@host
-const NAMED = new RegExp(`(${WORDS}(?![\\w.-]{0,60}\\.py\\b)[\\w.-]{0,60}[\\\\"']{0,8}\\s{0,8}(?:[=:](?!:)|,\\s{0,8}[\\\\"']{1,8}(?:value|val|default|content|data)[\\\\"']{1,8}\\s{0,8}:)\\s{0,8})[^\\r\\n]+`, 'gi');
+const BARE_LOGIN = /((?<![^\s"'([{,=])(?!mailto:)[^\s:"'<>=]{1,64}:)(?!\/\/)[^\s"'<>]{1,200}@(?=\w)(?!sha\d)/gi;   // me:pw@host
+const NAMED = new RegExp(`(${WORDS}(?![\\w.-]{0,60}\\.py\\b)[\\w.-]{0,60}[\\\\"']{0,8}(?:\\s{1,4}(?:for|of)\\s{1,4}[\\w.@-]{1,60})?\\s{0,8}(?:[=:](?!:)|(?:,|\\r?\\n)\\s{0,40}[\\\\"']{0,8}(?:value|val|default|content|data)[\\\\"']{0,8}\\s{0,8}:)\\s{0,8})[^\\r\\n]+`, 'gi');
 const FLAG = new RegExp(`((?<![\\w-])--?[\\w-]{0,60}?${WORDS}[\\w-]{0,60}["',]{0,4}\\s{1,8})(?!--|-\\w(?:\\s|$))[^\\r\\n]+`, 'gi');
-const TAGGED = new RegExp(`(<[^<>\\s/]{0,60}?${WORDS}[^<>]{0,100}>)[^<\\r\\n]+`, 'gi');
+const BEFORE = new RegExp(`((?<!\\w)(?:value|val|default|content|data)[\\\\"']{0,8}\\s{0,8}:\\s{0,8})[^\\r\\n]{1,200}?(?=(?:,|\\r?\\n)\\s{0,40}[\\\\"']{0,8}(?:name|key)[\\\\"']{0,8}\\s{0,8}:[\\\\"'\\s]{0,8}[\\w.-]{0,60}?${WORDS})`, 'gi');
+const TAGGED = new RegExp(`(<[^<>\\s/]{0,60}?${WORDS}[^<>]{0,100}>)(?:<!\\[CDATA\\[)?[^<\\r\\n]+`, 'gi');
 const TOLD = new RegExp(`(${WORDS}\\w{0,40}\\s{1,8}(?:(?:is|was)\\s{1,8})?["']?)(?:(?=\\S{0,200}\\d)\\S{4,}|\\S{1,200}(?=\\s{1,8}(?:is|was)\\s{1,8}(?:refused|rejected|wrong|invalid|incorrect|denied|not)\\b))`, 'gi');
 const LOGIN = /((?<![\w-])(?:-u|--(?:[\w-]{1,60}-)?user(?:name)?)[\s=]{0,8}["']?[^\s:="']{1,200}:)[^\s]+/gi;
 const LOGIN_FLAG = /^(?:-u|--(?:[\w-]+-)?user(?:name)?)$/i;
@@ -32,7 +33,7 @@ function scrubShapes(s: string): string {
 /** Hide what looks like a secret inside one piece of text. */
 export function scrubText(s: string): string {
   const bare = s.replace(URL_LOGIN, `$1${HIDDEN}@`).replace(BARE_LOGIN, (all: string, me: string) => (all.includes(HIDDEN) ? all : `${me}${HIDDEN}@`));
-  return scrubShapes([TAGGED, NAMED, FLAG, LOGIN, TOLD].reduce((t, p) => t.replace(p, `$1${HIDDEN}`), bare));
+  return scrubShapes([TAGGED, BEFORE, NAMED, FLAG, LOGIN, TOLD].reduce((t, p) => t.replace(p, `$1${HIDDEN}`), bare));
 }
 
 /** A line of source: only text written into it can be a secret, so `token = read()` stays as it is. */

@@ -80,6 +80,21 @@ const COMMON = new Set('HTTP HTTPS URL URLs URI JSON API HTML XML CSV SQL TCP UD
 const CALLS = /^(?:call|invoke|run|use|start|enter|named|via|through)(?:s|ed|d|ing)?$|^(?:calling|using|invoking|running)$/i;
 const CALLED = /^(?:function|method|class|module|package|file|helper|property|decorator)$/i;
 
+const DETERMINER = /^(?:an?|the|this|that|these|those|its|their|his|her|your|my|our|each|every|any|some|no|one|both|all|own)$/i;
+const BEFORE = /^(?:to|by|with|from|into|through|via|for|of|in|on|and|then)$/i;
+const AFTER = /^(?:from|in|on|for|to|at|by|with|which|who|that|and|or|then|so|if|when|before|after|afterwards|instead)$/i;
+const NOT_VERBS = /^(?:this|its|as|us|less|plus|across|versus|always|perhaps|besides|afterwards|class|process|access|address)$/i;
+
+/** Whether an everyday word stands in the sentence as the name of something: "calls send", "send writes", "hands it to send,". */
+function asName(plain: { w: string; after: string }[], i: number): boolean {
+  const [prev, { after }, next] = [plain[i - 1]?.w ?? '', plain[i]!, plain[i + 1]?.w ?? ''];
+  if (CALLS.test(prev) || (CALLED.test(next) && !after.trim())) return true;
+  if (DETERMINER.test(prev) || DETERMINER.test(plain[i - 2]?.w ?? '')) return false;
+  const stops = i === plain.length - 1 || /[.,;:!?)]/.test(after);
+  if (!stops && !/^to$/i.test(prev) && /s$/i.test(next) && !NOT_VERBS.test(next)) return true;
+  return BEFORE.test(prev) && (stops || (/^to$/i.test(prev) ? /^wh(?:ich|o)$/i.test(next) : AFTER.test(next)));
+}
+
 /** Why a sentence cannot stand on this stop, or null when it can. `known` holds every name in the recording. */
 export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: Set<string>): string | null {
   if (sentence.length < 12 || sentence.length > 260 || /[\r\n]/.test(sentence)) return 'it is not one short sentence';
@@ -104,6 +119,9 @@ export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: 
     const q = m[1] ?? m[2] ?? m[3]!;
     if (!shown.includes(q)) return `it quotes ${q}`;
   }
+  for (const m of rest.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)) if (/[^\x00-\x7f]/.test(m[0]) && !shown.includes(m[0])) return `it names ${m[0]}`;
+  const flat = shown.toLowerCase();
+  rest = rest.replace(/\b([A-Za-z]+)-(\d+)\b/g, (all: string, a: string, d: string) => (flat.includes(`${a}${d}`.toLowerCase()) || flat.includes(`${a}_${d}`.toLowerCase()) ? 'it' : all));   // SHA-256 for sha256
   // names by their shape: a.b, a_b, aB, a()
   for (const m of rest.matchAll(/[A-Za-z_]\w*(?:[./][A-Za-z_]\w*)+|[A-Za-z_]\w*(?=\(\))|\w*_\w*|\b[a-z]+[A-Z]\w*|\b[A-Z]+[a-z]\w*[A-Z]\w*/g)) {
     if (/^(?:e\.g|i\.e|and\/or)$/i.test(m[0])) continue;
@@ -112,13 +130,13 @@ export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: 
   }
   for (const m of rest.matchAll(/\d+/g)) if (!has.has(m[0])) return `it states ${m[0]}`;
   // Then every word left: one the stop shows, or an everyday one. Anything else may be a name (redis, alice). A function of
-  // this repository whose name is an everyday word is refused where the sentence uses it as a name ("calls send", "the
-  // send function"). A capitalised word inside the sentence always is. The usual words take the place of a refused
-  // sentence, so a wrong guess costs little.
+  // this repository whose name is an everyday word is refused where the sentence uses it as a name (`asName`). A
+  // capitalised word inside the sentence always is. The usual words take the place of a refused sentence, so a wrong
+  // guess costs little.
   const parts = new Set([...has].flatMap((w) => w.split(/_|(?<=[a-z0-9])(?=[A-Z])/)).filter(Boolean).flatMap(stemsOf));
-  const plain = [...rest.replace(/n['\u2019]t\b|['\u2019](?:s|re|ve|ll|d)\b/g, '').matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]);
+  const plain = [...rest.replace(/n['\u2019]t\b|['\u2019](?:s|re|ve|ll|d)\b/g, '').matchAll(/([A-Za-z_]\w*)([^A-Za-z_]*)/g)].map((m) => ({ w: m[1]!, after: m[2]! }));
   for (let i = 0; i < plain.length; i++) {
-    const w = plain[i]!;
+    const { w } = plain[i]!;
     const low = w.toLowerCase();
     if (has.has(w)) continue;
     const n = NUMBER_WORDS.get(low);
@@ -126,8 +144,7 @@ export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: 
     if (n !== undefined || GRAMMAR.has(low)) continue;
     if (COMMON.has(w)) continue;
     if (i > 0 && /^[A-Z]/.test(w)) return `it names ${w}`;
-    const asName = CALLS.test(plain[i - 1] ?? '') || CALLED.test(plain[i + 1] ?? '');
-    if (known.has(low) && (asName || !isPlain(w))) return `it names ${w}`;
+    if (known.has(low) && (!isPlain(w) || asName(plain, i))) return `it names ${w}`;
     if (!isPlain(w) && !stemsOf(w).some((x) => parts.has(x))) return `it says ${w}, which the stop does not show`;
   }
   return null;
@@ -140,6 +157,7 @@ function namesIn(rec: Recording): Set<string> {
     if (!f) continue;
     known.add(f.path.split('/').pop()!.replace(/\.py$/, ''));
     for (const m of (f.text ?? '').matchAll(/^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)/gm)) known.add(m[1]!);   // the ones that never ran too
+    for (const m of (f.text ?? '').matchAll(/^[ \t]*(?:from|import)[ \t]+(\w+)/gm)) known.add(m[1]!);
   }
   known.delete('locals');
   return known;

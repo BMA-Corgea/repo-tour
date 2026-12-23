@@ -66,7 +66,7 @@ export interface Recording {
   modules: Map<string, string>;
   /** the program started threads below Python's own `threading`, which are not followed */
   loose: boolean;
-  /** the code has signal handlers or a `__del__`: Python runs one that comes while the recorder works without a trace */
+  /** the run set a signal handler, a `__del__` or a weak reference's callback: Python runs one that comes while the recorder works without a trace */
   unseen: boolean;
   /** other Python processes of the same command that ran the repository's code */
   others: number;
@@ -139,12 +139,30 @@ const nums = (v: unknown): number[] => list(v).filter((x): x is number => typeof
 
 const linesIn = (own: unknown, inner: unknown): number[] => [...new Set([...nums(own), ...nums(inner)])].sort((a, b) => a - b);
 
-/** Whether a file has the function where its code says it is. Code can be compiled under any file's name. */
+/** Whether a file has the function where its code says it is. Code can be compiled under any file's name.
+ *  Under a decorator the `def` may be further down: a body of only a docstring has no line of its own to say where. */
 function holdsDef(text: string | null, f: RunFunc): boolean {
   if (text === null) return true;
   const last = f.codeLines.length ? Math.max(f.firstLine, Math.min(...f.codeLines)) : f.firstLine;
-  const names = sourceLines(text).slice(f.firstLine - 1, last).map((l) => /\bdef\s+([^\s(\[]+)/.exec(l)?.[1]?.normalize('NFKC'));
-  return names.includes(f.name);
+  const all = sourceLines(text);
+  const nameAt = (l: string): string | undefined => /\bdef\s+([^\s(\[]+)/.exec(l)?.[1]?.normalize('NFKC');
+  if (all.slice(f.firstLine - 1, last).some((l) => nameAt(l) === f.name)) return true;
+  if (!/^\s*@/.test(all[f.firstLine - 1] ?? '')) return false;
+  const next = all.slice(f.firstLine).find((l) => /^\s*(?:async\s+)?def\b/.test(l));
+  return next !== undefined && nameAt(next) === f.name;
+}
+
+/** Where a file sets something Python calls by itself: a signal handler, a `__del__`, a weak reference's callback. */
+function handlersIn(text: string): { from: number; to: number }[] {
+  // texts in triple quotes say things, they do not do them
+  text = text.replace(/("""|''')[\s\S]*?\1/g, (all) => all.replace(/[^\r\n]/g, ' '));
+  const ways = [/\bdef __del__\b/g, /\badd_signal_handler\(/g, /\bgc\.callbacks\b/g];
+  if (/\bimport\b[^\n]*\bsignal\b|\bfrom\s+signal\b/.test(text)) {
+    ways.push(/\bsignal\(\s*[^,]{1,200},(?!\s*(?:\w+\.)*(?:SIG_DFL|SIG_IGN|default_int_handler)\b)/g, /\bfrom\s+signal\s+import\b[^\n]*\bsignal\s+as\b/g);
+  }
+  if (/\bweakref\b/.test(text)) ways.push(/\b(?:ref|proxy|WeakMethod|finalize)\(\s*[^,()]{0,200}(?:\([^()]{0,200}\))?[^,()]{0,200},/g);
+  const lineAt = (at: number): number => sourceLines(`${text.slice(0, at)}.`).length;
+  return ways.flatMap((w) => [...text.matchAll(w)].map((m) => ({ from: lineAt(m.index), to: lineAt(m.index + m[0].length) })));
 }
 
 /** Python's own line breaks: \n, \r\n and \r. */
@@ -245,9 +263,18 @@ export async function readRecording(file: string): Promise<Recording | null> {
     }
   }
   for (const f of funcs) if (f && isFunction(f.kind) && !holdsDef(files[f.file]!.text, f)) f.kind = 'x';
-  for (const f of files) {
+  const ran = new Map<number, Set<number>>();
+  for (const c of calls) {
+    const file = funcs[c.func]!.file;
+    if (!ran.has(file)) ran.set(file, new Set());
+    for (const n of c.lines) ran.get(file)!.add(n);
+  }
+  const whole = rec.complete && !rec.over && !rec.gap && !rec.stopped && !rec.dropped && !rec.deep;
+  for (const [n, f] of files.entries()) {
     if (!f?.text) continue;
-    if (/\bdef __del__\b|\bsignal\.signal\(|\badd_signal_handler\(|\bweakref\.finalize\(|\bgc\.callbacks\b/.test(f.text)) rec.unseen = true;
+    const lines = ran.get(n);
+    // one that is only written, in a docstring or a function that never ran, sets nothing
+    if (handlersIn(f.text).some((h) => !whole || [...(lines ?? [])].some((l) => l >= h.from && l <= h.to))) rec.unseen = true;
     if (/\bstart_new_thread\(/.test(f.text)) rec.loose = true;
   }
   // Threads can write a call's row a moment out of turn; its number is the order it began in.

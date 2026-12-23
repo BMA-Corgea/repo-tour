@@ -97,7 +97,9 @@ export function notesOf(rec: Recording, values: boolean, importing: number): str
     ? 'Values are shown only for plain built-in types, and cut short. Anything whose name looks like a secret is hidden.'
     : 'Values are turned off (--no-values).'];
   if (importing) out.push(n(importing, 'One of the calls ran while a module was being imported.', '% of the calls ran while modules were being imported.'));
-  if (rec.threads > 1) out.push(`The code ran in ${rec.threads} threads. Stops are in the order their calls began.`);
+  if (rec.threads > 1) out.push(`The code ran in ${rec.threads} threads. Stops are in the order their calls began.${/^3\.(?:9|10)\./.test(rec.python) ? ` In Python ${/^3\.\d+/.exec(rec.python)![0]}, threads that change one shared local variable can lose changes while any tool traces them, so a total they share may differ from a plain run.` : ''}`);
+  const made = rec.funcs.reduce((sum, f) => sum + (f?.kind === 'x' ? f.total ?? rec.calls.filter((c) => c.func === f.id).length : 0), 0);
+  if (made) out.push(n(made, 'One call ran code that was made while the program ran. It is in no file, so it is not counted or shown.', '% calls ran code that was made while the program ran. It is in no file, so they are not counted or shown.'));
   if (rec.others) out.push(n(rec.others, 'Another Python process of this command also ran code of this repository. It is not counted here.', '% other Python processes of this command also ran code of this repository. They are not counted here.'));
   if (rec.forks) out.push('The program copied itself (fork). The copies are not followed.');
   if (rec.over) out.push(`The recording keeps the first ${rec.calls.length.toLocaleString('en-US')} calls. ${n(rec.over, 'One later call was', '% later calls were')} only counted.`);
@@ -105,8 +107,8 @@ export function notesOf(rec: Recording, values: boolean, importing: number): str
   else if (rec.deep) out.push("The program reached Python's recursion limit, so some of its deepest calls may be missing.");
   if (rec.stopped) out.push('The recording stopped before the program did: something else took over Python\'s tracing, such as a debugger, a coverage tool or an interrupt. Later calls are missing.');
   if (rec.gap) out.push('Something else took over Python\'s tracing for a while and gave it back, such as a debugger or a test. Calls made in between are missing.');
-  if (!rec.complete) out.push(`The program ended without a word to the recorder (os._exit, a signal, or another program in its place), so its last calls may be missing.${rec.capped ? ` The recording keeps the first ${rec.calls.length.toLocaleString('en-US')} calls, and the later ones could not be counted.` : ''}`);
-  if (rec.unseen) out.push('This code has signal handlers, a __del__ or the like. Python does not show the recorder a call of that kind that comes while the recorder itself is at work, so the counts are the least there were. A handler that looks at the stack, or stops the program, may show the recorder\'s own functions there.');
+  if (!rec.complete) out.push(`The program ended without a word to the recorder (os._exit, a signal, another program in its place, or no way left to write a file), so its last calls may be missing.${rec.capped ? ` The recording keeps the first ${rec.calls.length.toLocaleString('en-US')} calls, and the later ones could not be counted.` : ''}`);
+  if (rec.unseen) out.push('This run set a signal handler, a __del__ or the like. Python does not show the recorder a call of that kind that comes while the recorder itself is at work, so the counts are the least there were. A handler that looks at the stack, or stops the program, may show the recorder\'s own functions there.');
   if (rec.loose) out.push('The program can start threads below Python\'s threading module. What runs in those is not followed.');
   out.push('It follows the Python code of this repository in one process. It does not follow C code, the inside of other packages, or other programs the command starts.');
   return out;
@@ -175,7 +177,7 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
         const got = await chooseStops(rec, question, by, root);
         plan = got.plan;
         words = got.said;
-        if (got.said.size) model.push(`The model also wrote the first sentence at ${got.said.size} of the ${plan.calls.length} stops. A sentence that names a function, file or value its stop does not show is not used${got.refused.length ? `; ${got.refused.length === 1 ? 'one was' : `${got.refused.length} were`} left out` : ''}. The rest of the words come from the recording.`);
+        if (got.said.size) model.push(`The model also wrote the first sentence at ${got.said.size} of the ${plan.calls.length} stops. Each was checked for names, files and numbers its stop does not show${got.refused.length ? `, and ${got.refused.length === 1 ? 'one was' : `${got.refused.length} were`} left out` : ''}. The check cannot tell whether a sentence is true, and a name that is also an everyday word can get past it. The rest of the words come from the recording.`);
       } catch (err) {
         heard.push(`${by.choice.provider} did not choose the stops (${(err as Error).message.split('\n')[0]!.slice(0, 160)}), so the usual rule did.`);
       }
@@ -199,7 +201,7 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
     });
     const byCall = new Map(rec.calls.map((c) => [c.id, c]));
     const html = renderRunView({
-      question, repo: path.basename(root), command, exitCode: out.code, commit, dirty, recordedAt: at, python: rec.python,
+      question, repo: path.basename(root), command, exitCode: out.code, commit, dirty, recordedAt: at, python: rec.python, values: o.values,
       stops, rule: plan.rule, counts, files, code: stops.map((s) => rec.funcs[byCall.get(s.call)!.func]!.codeLines),
       notes: [...model, ...notesOf(rec, o.values, counts.importing)],
     });
