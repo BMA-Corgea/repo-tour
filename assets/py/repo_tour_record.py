@@ -458,8 +458,17 @@ def _start():
             out.discard(code.co_firstlineno)
         return out
 
+    def loops_in(code):
+        """The comprehensions and generator expressions written in a function's code, those inside another one too."""
+        out = []
+        for c in code.co_consts:
+            if type(c) is type(code) and c.co_name in COMPREHENSIONS:
+                out.append(c)
+                out.extend(loops_in(c))
+        return tuple(out)
+
     class Func(object):
-        __slots__ = ("id", "code", "names", "count", "gen", "bytes", "inner", "cells")
+        __slots__ = ("id", "code", "names", "count", "gen", "bytes", "inner", "cells", "loops")
 
         def __init__(self, code, file, module):
             self.id = next(func_ids)
@@ -481,6 +490,7 @@ def _start():
             else:
                 kind = "a" if flags & ASYNC else "g" if flags & GENERATOR else "d"
             self.inner = name in COMPREHENSIONS
+            self.loops = loops_in(code)
             if kind in "mMc":
                 self.names = ()
             doc = None
@@ -728,13 +738,14 @@ def _start():
             if parent is not None:
                 break
             if is_inner(above):
-                below = above.f_lineno  # a comprehension of the parent's: the line inside it is the calling line
+                if below is None:  # a comprehension of the parent's: the line inside the innermost is the calling line
+                    below = above.f_lineno
             else:
                 below = None
                 if direct is None:
                     direct = above
             above = above.f_back
-        if func.inner and parent is not None and code in parent.func.code.co_consts:
+        if func.inner and parent is not None and code in parent.func.loops:
             return inner_trace(parent)
         if state["calls"] >= MAX_CALLS:
             if not state["over"]:

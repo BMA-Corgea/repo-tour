@@ -45,38 +45,31 @@ export function scrubSource(line: string): string {
   return scrubShapes(line.slice(0, 2000).replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^\s"'<>]*@/gi, `$1${HIDDEN}@`).replace(WRITTEN, `$1$2${HIDDEN}$2`));
 }
 
-/** Programs that start the program named after them. */
-const STARTERS = /^(?:env|nice|nohup|time|timeout|uv|poetry|pipenv|hatch|pdm|rye)$/;
 const PYTHON = /^(?:python|pypy)[\d.]*(?:\.exe)?$/;
+const nameIn = (s: string): string => s.split(/[\\/]/).pop()!;
 
-/** The command up to its script or module, and how many arguments are not shown: any of them may be private, and no list of names can tell which. */
-export function startOfCommand(command: string[], root: string, home: string = os.homedir()): { text: string; hidden: number } {
-  const name = (s: string): string => s.split(/[\\/]/).pop()!;
-  const at = STARTERS.test(name(command[0]!)) ? command.findIndex((a, i) => i > 0 && PYTHON.test(name(a))) : 0;
-  const roots = rootsOf(root);
-  const show = (parts: string[], shown: number): { text: string; hidden: number } => ({ text: parts.map((p, i) => shownWord(p, i === 0, roots, home)).join(' '), hidden: command.length - shown });
-  if (at < 0) return show([command[0]!], 1);
-  const parts = at ? [name(command[0]!), '\u2026', name(command[at]!)] : [command[0]!];
-  let shown = at ? 2 : 1;
-  if (!PYTHON.test(name(command[at]!))) return show(parts, shown);
-  // Python's own options, up to what it runs. The code after -c is not a name, so it is one of the hidden.
-  for (let i = at + 1; i < command.length; i++) {
+/** The program a command starts, by its name. An assignment in its place (`KEY=value python x.py`) keeps its value to itself. */
+export const programOf = (command: string[]): string => word(/^\w+=/.exec(command[0]!)?.[0] ?? nameIn(command[0]!));
+
+/**
+ * The command as a page shows it by default, and how many arguments are not shown: any of them may be private, and no
+ * list of names can tell which. Python started directly shows its own options without their values, and the name of its
+ * script or module. Any other program shows its name alone: what it does with its arguments is not known here.
+ */
+export function startOfCommand(command: string[]): { text: string; hidden: number } {
+  const parts = [programOf(command)];
+  let shown = 1;
+  for (let i = 1; PYTHON.test(parts[0]!) && i < command.length; i++) {
     const a = command[i]!;
-    if (!a.startsWith('-') || a === '-') return show([...parts, a], shown + 1);
-    if (a.startsWith('--')) { parts.push(a.split('=')[0]!); shown++; if (a === '--check-hash-based-pycs') i++; continue; }
-    const own = /^-([A-Za-z]*?)([cmWX])(.*)$/s.exec(a);
-    if (!own) { parts.push(a); shown++; continue; }
-    const [, flags, what, joined] = own;
-    parts.push(`-${flags}${what}`);
-    if (what === 'c') return show(parts, joined ? shown : shown + 1);
-    if (!joined) shown++;
-    const v = joined || command[++i];
-    if (v === undefined) break;
-    shown++;
-    parts.push(v);
-    if (what === 'm') return show(parts, shown);
+    const [, option, takes, joined] = /^(-[bBdEhiIOPqRsSuvVx]*([cmWX])|-[bBdEhiIOPqRsSuvVx]+)(.*)$/s.exec(a) ?? [];
+    const name = !option ? (/^-./s.test(a) ? undefined : nameIn(a)) : takes === 'm' ? joined || command[i + 1] : undefined;
+    if (option && !takes && joined) break;   // not an option of Python's: nothing after it can be told apart
+    if (option) { parts.push(option); if (!joined) shown++; }
+    if (name !== undefined) { parts.push(word(name)); shown++; }
+    if (!option || takes === 'm' || takes === 'c') break;
+    if (takes && !joined) i++;   // the value of -W or -X
   }
-  return show(parts, shown);
+  return { text: parts.join(' '), hidden: command.length - shown };
 }
 
 /** The command as a person would type it: the program by its name, folders short, secrets hidden as far as they can be told. */
@@ -103,7 +96,12 @@ function shownWord(arg: string, first: boolean, roots: string[], home: string): 
   let s = first && path.isAbsolute(arg) ? path.basename(arg) : arg;
   for (const r of roots) s = s.split(r + path.sep).join('');
   if (home.length > 1) s = s.split(home + path.sep).join('~/');
-  s = scrubText(s);
+  return word(s);
+}
+
+/** One word of a command, as a shell would need it typed. */
+function word(arg: string): string {
+  let s = scrubText(arg);
   if (s.length > LONGEST) s = `${s.slice(0, LONGEST)}\u2026`;
   return /^[\w@%+=:,./~\u2039\u203a\u2026-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }

@@ -244,7 +244,7 @@ export function outsideName(v: { module: string; file: string }): string {
   if (v.module === '__main__') return v.file || 'the command';
   return v.module !== '?' ? v.module : v.file.endsWith('.py') ? v.file : 'generated code';
 }
-const opening = (s: string): string => s.replace(/^generated code$/, 'Generated code').replace(/^a (lambda|generator expression)$/, 'A $1');
+const opening = (s: string): string => s.replace(/^generated code$/, 'Generated code').replace(/^a(n unnamed function| lambda| generator expression)$/, 'A$1');
 
 /** Build every stop of a plan from the recording. The plan is checked first; nothing here can add a call.
  * `words`: a sentence for a call, already checked against it, to open with instead of the docstring's. */
@@ -275,7 +275,7 @@ export function describeCalls(rec: Recording, ids: number[], words?: Map<number,
     const file = rec.files[f.file]!;
     const up = c.parent === null ? undefined : byId.get(c.parent);
     const upFunc = up ? fn(rec, up) : null;
-    const nameOf = (g: RunFunc): string => (g.kind === 'm' || g.kind === 'M' ? rec.files[g.file]!.path.split('/').pop()! : g.kind === 'x' ? 'generated code' : g.kind === 'l' ? (g.name === '<genexpr>' ? 'a generator expression' : 'a lambda') : calledName(g));
+    const nameOf = (g: RunFunc): string => (g.kind === 'm' || g.kind === 'M' ? rec.files[g.file]!.path.split('/').pop()! : g.kind === 'x' ? 'generated code' : g.kind === 'l' ? (g.name === '<genexpr>' ? 'a generator expression' : g.name === '<lambda>' ? 'a lambda' : 'an unnamed function') : calledName(g));
     const above: string[] = [];
     for (let p = up; p; p = p.parent === null ? undefined : byId.get(p.parent)) above.unshift(nameOf(fn(rec, p)));
     const caller = up && upFunc

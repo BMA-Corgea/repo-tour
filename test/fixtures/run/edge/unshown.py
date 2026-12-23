@@ -1,4 +1,7 @@
-"""Everything a page could show that was only in memory: arguments, returns, an error, touched files, the command."""
+"""Everything a page could show that was only in memory: arguments, returns, an error, names it touched, the command."""
+import socket
+import sqlite3
+import subprocess
 import sys
 
 
@@ -19,10 +22,14 @@ def steps():
 
 
 def touched():
-    try:
-        open("/nowhere/" + "mem-" + "file")
-    except OSError:
-        return None
+    m = "mem-"
+    sqlite3.connect("file:" + m + "base?mode=memory", uri=True).close()
+    for reach in (lambda: open("/nowhere/" + m + "file"), lambda: subprocess.Popen(["/nowhere/" + m + "program"]),
+                  lambda: socket.socket(socket.AF_UNIX).connect("/nowhere/" + m + "host")):
+        try:
+            reach()
+        except OSError:
+            pass
 
 
 def fails():
