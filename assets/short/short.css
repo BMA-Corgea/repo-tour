@@ -1,0 +1,7 @@
+/* T-114: the phone clip's page. The canvas holds the pictures and the code; the caption is text over it. */
+body { margin: 0; background: #0a0f1e; }
+#short { position: relative; width: 540px; height: 960px; margin: 0; overflow: hidden; background: #0a0f1e; }
+#short canvas { position: absolute; left: 0; top: 0; width: 540px; height: 960px; }
+#short .mk-cap { position: absolute; left: 24px; top: 636px; width: 424px; color: #fff; text-align: left;
+  font: 600 31px/39px Inter, sans-serif; letter-spacing: -.2px; text-wrap: balance; }
+#short .mk-bar { position: absolute; }

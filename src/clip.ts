@@ -495,6 +495,26 @@ export interface PreparedClip {
 }
 
 /**
+ * Refuses an `--out` that holds `others` (the files there that the command may not write among), or that holds one of
+ * the command's `own` names as a link, which would be written through (`own` null: any name). A new folder is fine.
+ */
+export function checkHeld(out: string, own: ReadonlySet<string> | null, others: (held: string[]) => string[]): void {
+  let held: string[] = [];
+  try { held = fs.readdirSync(out).sort(); } catch { held = []; }
+  const rest = others(held);
+  if (rest.length) {
+    const named = rest.slice(0, 3).map(inert).join(', ') + (rest.length > 3 ? ', …' : '');
+    throw new ClipRefusal(`--out ${inert(out)} already holds other files (${named}); pick a new or empty folder`);
+  }
+  // the clip writes into its own names there (voice/, clip.mp4, …): one that is a link would be written through
+  const linked = held.filter((n) => (!own || own.has(n)) && isLink(path.join(out, n)));
+  if (linked.length) {
+    throw new ClipRefusal(`--out ${inert(out)} holds ${linked.map(inert).join(', ')} as a link, where the clip writes `
+      + 'its own; pick a new or empty folder');
+  }
+}
+
+/**
  * Everything before the recording: the range, the out folder, the sound and the clip page. Every refusal comes
  * before anything is written. A stop's kit master is `voiceFor(stop)` when given, else the one the page names
  * (`window.__VOICE__`) in `voiceCache`.
@@ -523,19 +543,7 @@ export function prepareClip(o: {
   if (inside(realish(path.resolve(o.page)), realish(out))) {
     throw new ClipRefusal(`the page ${inert(o.page)} is inside --out ${inert(out)}; pick another folder`);
   }
-  let held: string[] = [];
-  try { held = fs.readdirSync(out); } catch { held = []; }
-  const others = held.includes('clip.json') ? [] : held.filter((n) => !CLIP_OWN.has(n)).sort();
-  if (others.length) {
-    const named = others.slice(0, 3).map(inert).join(', ') + (others.length > 3 ? ', …' : '');
-    throw new ClipRefusal(`--out ${inert(out)} already holds other files (${named}); pick a new or empty folder`);
-  }
-  // the clip writes into its own names there (voice/, clip.mp4, …): one that is a link would be written through
-  const linked = held.filter((n) => CLIP_OWN.has(n) && isLink(path.join(out, n))).sort();
-  if (linked.length) {
-    throw new ClipRefusal(`--out ${inert(out)} holds ${linked.map(inert).join(', ')} as a link, where the clip writes `
-      + 'its own; pick a new or empty folder');
-  }
+  checkHeld(out, CLIP_OWN, (held) => (held.includes('clip.json') ? [] : held.filter((n) => !CLIP_OWN.has(n))));
   const keys = o.voiceFor ? null : readVoiceKeys(html);
   // T-72's voice cache, where `tour --voice` writes each stop's master (`<key>/narration.wav`), by the tour's own rule
   const cache = keys ? (o.voiceCache ?? voiceCacheDir()) : null;
@@ -640,11 +648,16 @@ export interface RecordRun {
  * the terminal reaches repo-tour alone for the same reason, and is passed on the same way.
  */
 export function runClip(prep: PreparedClip, o: { fps: number; width: number; recorder: string }): Promise<RecordRun> {
+  return runRecorder(o.recorder, recorderArgs(prep, o.fps, o.width), prep.out);
+}
+
+/** clip.mjs with these arguments, its clip going to `out`: the clip command's run, and the short's (T-114). */
+export function runRecorder(recorder: string, args: string[], out: string): Promise<RecordRun> {
   const t0 = Date.now();
   const pw = ownPlaywright();
   return new Promise((resolve) => {
     let stdout = '', stderr = '', error: Error | null = null, stopped: NodeJS.Signals | null = null, done = false;
-    const child = spawn(process.execPath, [o.recorder, ...recorderArgs(prep, o.fps, o.width)], {
+    const child = spawn(process.execPath, [recorder, ...args], {
       detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(pw ? { PW_DIR: pw } : {}) },
     });
     const pass = (signal: NodeJS.Signals): void => {
@@ -660,7 +673,7 @@ export function runClip(prep: PreparedClip, o: { fps: number; width: number; rec
       for (const sig of STOPPING) process.off(sig, pass);
       const said = `${stdout}\n${stderr}${error ? `\n${error.message}` : ''}`
         .split('\n').map((l) => l.trimEnd()).filter(Boolean).map(inert);
-      resolve({ code, said, seconds: (Date.now() - t0) / 1000, recorded: code === 0 ? readRecorded(prep.out) : null, stopped });
+      resolve({ code, said, seconds: (Date.now() - t0) / 1000, recorded: code === 0 ? readRecorded(out) : null, stopped });
     };
     child.on('error', (e) => { error = e; if (!child.pid) finish(null); });
     child.on('close', (code) => finish(code));
