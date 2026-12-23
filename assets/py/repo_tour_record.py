@@ -301,7 +301,7 @@ def _start():
             if kind in "mMc":
                 self.names = ()
             doc = None
-            if kind in "dga" and code.co_consts and (sys.version_info < (3, 13) or flags & 0x4000000):
+            if kind in "dga" and code.co_consts and (sys.version_info < (3, 14) or flags & 0x4000000):
                 doc = code.co_consts[0]
                 doc = scrub(doc.strip().split("\n\n", 1)[0])[:600] if type(doc) is str else None
             buf.append(["f", self.id, file, name, code.co_firstlineno, kind,

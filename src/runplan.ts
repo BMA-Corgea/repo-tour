@@ -214,8 +214,10 @@ function touchSentence(t: Touch, own: boolean): string {
 
 /** Someone else's code, by a name a reader knows: a script by its file, a package by its module. */
 export function outsideName(v: { module: string; file: string }): string {
-  return v.module === '__main__' ? v.file || 'the command' : v.module;
+  if (v.module === '__main__') return v.file || 'the command';
+  return v.module !== '?' ? v.module : v.file.endsWith('.py') ? v.file : 'generated code';
 }
+const opening = (s: string): string => s.replace(/^generated code$/, 'Generated code');
 
 /** Build every stop of a plan from the recording. The plan is checked first; nothing here can add a call. */
 export function buildStops(rec: Recording, plan: RunPlan): RunStop[] {
@@ -257,8 +259,8 @@ export function buildStops(rec: Recording, plan: RunPlan): RunStop[] {
     const said: string[] = [];
     const doc = firstSentence(f.doc);
     if (doc) said.push(doc);
-    if (caller) said.push(c.via ? `${outsideName(c.via)} called it, below ${caller.name}.` : `${caller.name} called it from line ${caller.line}.`);
-    else said.push(c.via ? `${outsideName(c.via)} called it${c.via.module === '__main__' ? ` from line ${c.via.line}` : ''}.` : 'The command called it.');
+    if (caller) said.push(c.via ? `${opening(outsideName(c.via))} called it, below ${caller.name}.` : `${caller.name} called it from line ${caller.line}.`);
+    else said.push(c.via ? `${opening(outsideName(c.via))} called it${c.via.module === '__main__' ? ` from line ${c.via.line}` : ''}.` : 'The command called it.');
     const touch = c.touches[0];
     if (touch) said.push(touchSentence(touch, true));
     const ran = c.lines.length === code.size ? (code.size === 1 ? 'Its one line of code ran' : code.size === 2 ? 'Both of its lines of code ran' : `All ${code.size} of its lines of code ran`) : `${c.lines.length} of its ${code.size} lines of code ran`;

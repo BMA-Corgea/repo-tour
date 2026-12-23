@@ -13,6 +13,7 @@ def outer():
 
 
 def stubborn():
+    """Catches it."""
     try:
         yield 1
     except KeyError:

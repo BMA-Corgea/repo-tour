@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRun, runTour, RunUsage, type RunTour, type RunTourOptions } from '../src/runcmd.js';
-import { buildStops, MAX_STOPS, planRun, PlanRefused } from '../src/runplan.js';
+import { buildStops, MAX_STOPS, planRun, PlanRefused, outsideName } from '../src/runplan.js';
 import { readRun, recordRun, type Recording } from '../src/runrecord.js';
 import { scrubText, shownCommand } from '../src/scrub.js';
 
@@ -157,6 +157,21 @@ describe('a recording made another way agrees', () => {
     if (script === 'loops.py') expect(ours.map((c) => [c.name, c.lines])).toEqual([
       ['cells', [2, 3, 4, 6]], ['cells', [2, 4, 6]], ['nested', [10, 11, 12, 13, 15]], ['later', [20, 22]], ['read', [27]],
     ]);
+  }, 60_000);
+});
+
+describe('what a stop says', () => {
+  it.each([...PYTHONS])('Python %s: a docstring is found, and another string is not taken for one', async (_v, py) => {
+    const rec = await recordingOf([py, 'waits.py']);
+    const docs = rec.funcs.filter((f) => /^[dga]$/.test(f.kind)).map((f) => [f.name, f.doc]);
+    expect(docs).toEqual([['outer', null], ['inner', null], ['stubborn', 'Catches it.'], ['fragile', null], ['wait', null]]);
+  }, 60_000);
+
+  it('says that generated code called it, where that code has no name', async () => {
+    const rec = await recordingOf(['python3', 'made.py']);
+    const stop = buildStops(rec, planRun(rec, 'x'))[0]!;
+    expect(stop.text).toBe('Go. Generated code called it, below made.py. Its one line of code ran, and it returned 1.');
+    expect(outsideName(stop.via!)).toBe('generated code');
   }, 60_000);
 });
 
