@@ -162,7 +162,7 @@
         box(LX - 14, 136, W - LX - 2, 456, 16, { fill: C.card, stroke: C.line, a: list });
         box(LX - 14, 136, W - LX - 2, 456, 16, { stroke: C.sky, a: mine, lw: 2.5 });
         say(act.dictionary, LX, 162, { px: 19, a: list });
-        const nw = say(`${num(act.entries * ramp(t, B[3], 1.4, out))} entries`, LX, 183, { px: 16, fill: C.soft, a: list, small: true });
+        const nw = say(`${num(act.entries)} entries`, LX, 183, { px: 16, fill: C.soft, a: list, small: true });
         say('in your browser', LX + nw + 10, 183, { px: 16, fill: C.sky, a: list * mine, small: true });
         words.forEach((w, k) => {
           const near = act.near[w.entry], to = near.around.indexOf(w.entry), y = entryY(k);
@@ -200,7 +200,8 @@
         say(num(n), W - 24, 166 + mid, { px: 25, fam: MONO, wt: 700, fill: C.rose, a, align: 'right' });
         two(act.orders[Math.min(act.orders.length - 1, Math.floor(tried * (act.orders.length - 0.01)))], 202 + mid, { fill: C.soft, a });
         box(X0, 252 + mid, act.others * SCALE * grow, 58, 8, { fill: C.rose, a });
-        if (grow > 0.5) say(`${num(act.others * grow)} bytes`, X0 + act.others * SCALE * grow - 12, 293 + mid, { px: 38, fam: BIG, fill: C.ink, a, align: 'right' });
+        // a bar's number is never seen part way: it comes up whole, as the bar arrives
+        if (grow > 0.8) say(`${num(act.others)} bytes`, X0 + act.others * SCALE * grow - 12, 293 + mid, { px: 38, fam: BIG, fill: C.ink, a: a * clamp((grow - 0.8) * 5), align: 'right' });
         say(`${act.same} of the ${num(act.tried)} came to exactly ${act.others}`, X0, 338 + mid, { px: 17, fill: C.soft, a: ramp(t, cue(b0, 'nearly') + 0.9, 0.4) });
         if (theirs <= 0) return;
         const dy = (1 - theirs) * 26;
@@ -212,7 +213,7 @@
         }
         const w2 = act.theirs * SCALE * g2;
         box(X0, 486, w2, 58, 8, { fill: C.gold, a: theirs });
-        if (g2 > 0.6) say(`${num(act.theirs * g2)} bytes`, X0 + w2 - 12, 527, { px: 38, fam: BIG, fill: C.ink, a: theirs, align: 'right' });
+        if (g2 > 0.8) say(`${num(act.theirs)} bytes`, X0 + w2 - 12, 527, { px: 38, fam: BIG, fill: C.ink, a: theirs * clamp((g2 - 0.8) * 5), align: 'right' });
         if (saved > 0) {
           const gx = X0 + act.theirs * SCALE, gw = (act.others - act.theirs) * SCALE, beat = 0.5 + 0.5 * Math.sin((t - B[2]) * 5);
           box(gx + 3, 487, (gw - 4) * saved, 56, 8, { stroke: C.sky, a: 0.6 + 0.4 * beat, lw: 2.5, dash: [6, 5] });
