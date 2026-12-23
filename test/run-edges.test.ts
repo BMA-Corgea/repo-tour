@@ -111,6 +111,22 @@ describe('the run is the same with the recorder in it', () => {
     }));
   }, 60_000);
 
+  it('a time limit that runs out while the recorder finds out where a file lies still stops the program', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const got = await tour(py, 'newfiles.py');
+      expect([v, got.code, got.stdout, got.stderr]).toEqual([v, 0, 'stopped\n'.repeat(12), '']);
+    }));
+  }, 60_000);
+
+  it.each([['os'], ['other']])('an audit hook of its own that refuses the recorder\'s file: %s', async (kind) => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [was, got] = await Promise.all([plain(py, 'refuses.py', [kind]), tour(py, 'refuses.py', [kind])]);
+      expect(was).toEqual([0, '199990000\n', '']);
+      expect([v, got.code, got.stdout, got.stderr]).toEqual([v, ...was]);
+      expect([v, got.html.includes('At least')]).toEqual([v, true]);
+    }));
+  }, 60_000);
+
   it('an object goes when its last name does (Python 3.11 and later)', async () => {
     await Promise.all([...PYTHONS].filter(([v]) => Number(v.split('.')[1]) >= 11).map(async ([v, py]) => {
       const got = await tour(py, 'held.py');
@@ -215,6 +231,7 @@ describe('secrets that a value\'s own name does not give away', () => {
       const t = await tour(py, 'texts.py');
       expect([v, t.stdout]).toEqual([v, 'quick\n']);
       expect(t.by('plain').values).toEqual([['value', "'sort key: name, then more words'"]]);
+      expect(t.by('digest').values).toEqual([['value', "'image:app@sha256:0f3a'"]]);
       expect(t.by('names').values).toEqual([['author', "'ann'"], ['monkey', "'banana'"], ['keyboard', "'qwerty'"], ['sort_key', "'size'"]]);
       expect(t.by('leaves').endName).toBe('Raised');
       const all = (await recorded(py, 'texts.py')).split('\n').filter((x) => x.includes('hunter2'));
@@ -252,7 +269,7 @@ describe('a recording that is not whole says so', () => {
     }));
   }, 60_000);
 
-  it.each([['signal'], ['weakref']])('names a handler set in other words: %s', async (how) => {
+  it.each([['signal'], ['choice'], ['alias'], ['weakref']])('names a handler set in other words: %s', async (how) => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const t = await tour(py, 'callbacks.py', [how]);
       expect([v, t.html.includes('Python does not show the recorder a call of that kind')]).toEqual([v, true]);

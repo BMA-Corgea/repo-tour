@@ -12,12 +12,14 @@ const WORDS = '(?:passw|passphrase|passcode|pass(?![a-z])|pwd|(?<![a-z])(?:pw|pi
   + '|cookie|session|credential|bearer|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _-])(?<!foreign[ _-])key(?!board|word))';
 const SECRET = new RegExp(WORDS, 'i');
 const URL_LOGIN = /(\b[a-z][a-z0-9+.-]{0,30}:\/\/)[^\r\n]*@/gi;
-const BARE_LOGIN = /((?<![^\s"'([{,=])(?!mailto:)[^\s:"'<>=]{1,64}:)(?!\/\/)[^\s"'<>]{1,200}@(?=\w)(?!sha\d)/gi;   // me:pw@host
-const NAMED = new RegExp(`(${WORDS}(?![\\w.-]{0,60}\\.py\\b)[\\w.-]{0,60}[\\\\"']{0,8}(?:\\s{1,4}(?:for|of)\\s{1,4}[\\w.@-]{1,60})?\\s{0,8}(?:[=:](?!:)|(?:,|\\r?\\n)\\s{0,40}[\\\\"']{0,8}(?:value|val|default|content|data)[\\\\"']{0,8}\\s{0,8}:)\\s{0,8})[^\\r\\n]+`, 'gi');
+const BARE_LOGIN = /((?<![^\s"'([{,=])(?!mailto:)[^\s:"'<>=]{1,64}:)(?!\/\/)[^\s"'<>]{1,200}@(?=\w)(?!sha\d{1,3}:)/gi;   // me:pw@host
+const WHOSE = '(?:\\s{1,4}(?:for|of)\\s{1,4}[\\w.@-]{1,60}|\\s{0,4}\\([^()\\r\\n]{0,60}\\))?';   // password for bob, password (bob)
+const BETWEEN = '(?:(?:,|\\r?\\n)[^\\r\\n,]{0,120}){0,6}?';   // other fields of the same record
+const NAMED = new RegExp(`(${WORDS}(?![\\w.-]{0,60}\\.py\\b)[\\w.-]{0,60}[\\\\"']{0,8}${WHOSE}\\s{0,8}(?:[=:](?!:)|${BETWEEN}(?:,|\\r?\\n)\\s{0,40}[\\\\"']{0,8}(?:value|val|default|content|data)[\\\\"']{0,8}\\s{0,8}:)\\s{0,8})[^\\r\\n]+`, 'gi');
 const FLAG = new RegExp(`((?<![\\w-])--?[\\w-]{0,60}?${WORDS}[\\w-]{0,60}["',]{0,4}\\s{1,8})(?!--|-\\w(?:\\s|$))[^\\r\\n]+`, 'gi');
-const BEFORE = new RegExp(`((?<!\\w)(?:value|val|default|content|data)[\\\\"']{0,8}\\s{0,8}:\\s{0,8})[^\\r\\n]{1,200}?(?=(?:,|\\r?\\n)\\s{0,40}[\\\\"']{0,8}(?:name|key)[\\\\"']{0,8}\\s{0,8}:[\\\\"'\\s]{0,8}[\\w.-]{0,60}?${WORDS})`, 'gi');
+const BEFORE = new RegExp(`((?<!\\w)(?:value|val|default|content|data)[\\\\"']{0,8}\\s{0,8}:\\s{0,8})[^\\r\\n]{1,200}?(?=${BETWEEN}(?:,|\\r?\\n)\\s{0,40}[\\\\"']{0,8}(?:name|key)[\\\\"']{0,8}\\s{0,8}:[\\\\"'\\s]{0,8}[\\w.-]{0,60}?${WORDS})`, 'gi');
 const TAGGED = new RegExp(`(<[^<>\\s/]{0,60}?${WORDS}[^<>]{0,100}>)(?:<!\\[CDATA\\[)?[^<\\r\\n]+`, 'gi');
-const TOLD = new RegExp(`(${WORDS}\\w{0,40}\\s{1,8}(?:(?:is|was)\\s{1,8})?["']?)(?:(?=\\S{0,200}\\d)\\S{4,}|\\S{1,200}(?=\\s{1,8}(?:is|was)\\s{1,8}(?:refused|rejected|wrong|invalid|incorrect|denied|not)\\b))`, 'gi');
+const TOLD = new RegExp(`(${WORDS}\\w{0,40}${WHOSE}\\s{1,8}(?:(?:is|was)\\s{1,8})?["']?)(?:(?=\\S{0,200}\\d)\\S{4,}|\\S{1,200}(?=\\s{1,8}(?:is|was)\\s{1,8}(?:refused|rejected|wrong|invalid|incorrect|denied|not)\\b))`, 'gi');
 const LOGIN = /((?<![\w-])(?:-u|--(?:[\w-]{1,60}-)?user(?:name)?)[\s=]{0,8}["']?[^\s:="']{1,200}:)[^\s]+/gi;
 const LOGIN_FLAG = /^(?:-u|--(?:[\w-]+-)?user(?:name)?)$/i;
 const WRITTEN = new RegExp(`(${WORDS}[\\w.-]{0,60}["']?\\]?\\s{0,8}(?::[^=\\r\\n]{0,200})?[=:,(]\\s{0,8}[rbuf]{0,2})(["']).*`, 'gi');

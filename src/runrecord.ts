@@ -154,11 +154,12 @@ function holdsDef(text: string | null, f: RunFunc): boolean {
 
 /** Where a file sets something Python calls by itself: a signal handler, a `__del__`, a weak reference's callback. */
 function handlersIn(text: string): { from: number; to: number }[] {
-  // texts in triple quotes say things, they do not do them
-  text = text.replace(/("""|''')[\s\S]*?\1/g, (all) => all.replace(/[^\r\n]/g, ' '));
-  const ways = [/\bdef __del__\b/g, /\badd_signal_handler\(/g, /\bgc\.callbacks\b/g];
+  // comments and texts in triple quotes say things, they do not do them; a short text may hold either's marks
+  text = text.replace(/#[^\r\n]*|("""|''')(?:\\[\s\S]|(?!\1)[^\\])*\1|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'/g,
+    (all, triple: string | undefined) => (triple || all[0] === '#' ? all.replace(/[^\r\n]/g, ' ') : all));
+  const ways = [/\bdef __del__\b|\b__del__\s*=(?!=)|["']__del__["']\s*[,:]/g, /\badd_signal_handler\(/g, /\bgc\.callbacks\b/g];
   if (/\bimport\b[^\n]*\bsignal\b|\bfrom\s+signal\b/.test(text)) {
-    ways.push(/\bsignal\(\s*[^,]{1,200},(?!\s*(?:\w+\.)*(?:SIG_DFL|SIG_IGN|default_int_handler)\b)/g, /\bfrom\s+signal\s+import\b[^\n]*\bsignal\s+as\b/g);
+    ways.push(/\bsignal\(\s*[^,]{1,200},(?!\s*(?:\w+\.)*(?:SIG_DFL|SIG_IGN|default_int_handler)\s*\))/g, /\bfrom\s+signal\s+import\b[^\n]*\bsignal\s+as\b/g);
   }
   if (/\bweakref\b/.test(text)) ways.push(/\b(?:ref|proxy|WeakMethod|finalize)\(\s*[^,()]{0,200}(?:\([^()]{0,200}\))?[^,()]{0,200},/g);
   const lineAt = (at: number): number => sourceLines(`${text.slice(0, at)}.`).length;

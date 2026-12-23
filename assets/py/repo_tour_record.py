@@ -87,7 +87,7 @@ def _start():
     _open, _write, _close, _getpid = os.open, os.write, os.close, os.getpid
     _APPEND = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     _READ = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-    _read = os.read
+    _read, _readlink = os.read, getattr(os, "readlink", None)
     _sep, _clock = os.sep, time.monotonic
 
     def own_path():
@@ -100,7 +100,56 @@ def _start():
                 mine[name].__kwdefaults__ = f.__kwdefaults__
         mine["os"] = held
         return mine
-    _realpath = own_path()["realpath"]
+
+    def _realpath(path):
+        """Where a file really lies. The library's own takes every OSError for a missing file, a time limit's too."""
+        if _sep != "/":
+            return windows_path(path)
+        rest, done, links = path.split("/")[::-1], "", 0
+        while rest:
+            part = rest.pop()
+            if part == "..":
+                done = done.rpartition("/")[0]
+            elif part and part != ".":
+                try:
+                    to = _readlink(done + "/" + part) if links < 40 else ""
+                except (OSError, ValueError) as e:  # not a link, or not there
+                    if not mine(e):
+                        raise
+                    to = ""
+                if to:
+                    links += 1
+                    done = "" if to[:1] == "/" else done
+                    rest.extend(to.split("/")[::-1])
+                else:
+                    done += "/" + part
+        return done or "/"
+    windows_path = own_path()["realpath"] if _sep != "/" else None
+
+    def given(frame):
+        """What a function was called with."""
+        code, held = frame.f_code, frame.f_locals
+        n = code.co_argcount + code.co_kwonlyargcount
+        values = [_get(held, k) for k in code.co_varnames[:n]] if type(held) is dict else [held[k] for k in code.co_varnames[:n] if k in held]
+        if code.co_flags & 4 and code.co_varnames[n] in held:
+            values.extend(held[code.co_varnames[n]])
+        return values
+
+    def mine(e):
+        """Whether an error is the recorder's to swallow: its own, or a refusal by the program's audit hook of what the
+        recorder did. A signal handler's is the program's to meet, and a time limit's TimeoutError is an OSError too.
+
+        The recorder's own come straight from a function written in C, so nothing stands below the frame that caught it.
+        A hook is called with the event's name, a signal handler with the frame it broke into."""
+        below = e.__traceback__ and e.__traceback__.tb_next
+        if below is None:
+            return True
+        hook = any([type(v) is str and v == "open" for v in given(below.tb_frame)])
+        while hook and below is not None:
+            hook = not any([type(v) is FRAME for v in given(below.tb_frame)])
+            below = below.tb_next
+        return hook
+    FRAME = type(sys._getframe())
     _dumps = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"), check_circular=False).encode
     _b64 = binascii.b2a_base64
     _settrace, _gettrace = sys.settrace, sys.gettrace
@@ -134,20 +183,22 @@ def _start():
              r"|secret|token(?!i[sz])|auth(?!or(?!i[sz]))|cookie|session|credential|bearer"
              r"|(?<!mon)(?<!don)(?<!tur)(?<!sort[ _\-])(?<!foreign[ _\-])key(?!board|word))")
     SECRET = re.compile(WORDS, re.I)
-    NAME = re.compile(r"[\w.\-]{1,80}:?\Z")
+    WHOSE = r"(?:\s{1,4}(?:for|of)\s{1,4}[\w.@\-]{1,60}|\s{0,4}\([^()\r\n]{0,60}\))?"  # password for bob, password (bob)
+    BETWEEN = r"(?:(?:,|\r?\n)[^\r\n,]{0,120}){0,6}?"  # other fields of the same record
+    NAME = re.compile(r"[\w.\-]{1,80}" + WHOSE + r":?\Z")
     LOGIN_FLAG = re.compile(r"(?:-u|--(?:[\w\-]+-)?user(?:name)?)\Z", re.I)
     URL_LOGIN = re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://)[^\r\n]*@", re.I)
     URL_CUT = re.compile(r"(\b[a-z][a-z0-9+.\-]{0,30}://)[^\r\n/]*$", re.I)
-    BARE_LOGIN = re.compile(r"((?<![^\s\"'(\[{,=])(?!mailto:)[^\s:\"'<>=]{1,64}:)(?!//)[^\s\"'<>]{1,200}@(?=\w)(?!sha\d)", re.I)  # me:pw@host
-    NAMED = re.compile(r"(" + WORDS + r"(?![\w.\-]{0,60}\.py\b)[\w.\-]{0,60}[\\\"']{0,8}(?:\s{1,4}(?:for|of)\s{1,4}[\w.@\-]{1,60})?\s{0,8}(?:[=:](?!:)"
-                       r"|(?:,|\r?\n)\s{0,40}[\\\"']{0,8}(?:value|val|default|content|data)[\\\"']{0,8}\s{0,8}:)\s{0,8})[^\r\n]+", re.I)
+    BARE_LOGIN = re.compile(r"((?<![^\s\"'(\[{,=])(?!mailto:)[^\s:\"'<>=]{1,64}:)(?!//)[^\s\"'<>]{1,200}@(?=\w)(?!sha\d{1,3}:)", re.I)  # me:pw@host
+    NAMED = re.compile(r"(" + WORDS + r"(?![\w.\-]{0,60}\.py\b)[\w.\-]{0,60}[\\\"']{0,8}" + WHOSE + r"\s{0,8}(?:[=:](?!:)"
+                       r"|" + BETWEEN + r"(?:,|\r?\n)\s{0,40}[\\\"']{0,8}(?:value|val|default|content|data)[\\\"']{0,8}\s{0,8}:)\s{0,8})[^\r\n]+", re.I)
     FLAG = re.compile(r"((?<![\w\-])--?[\w\-]{0,60}?" + WORDS + r"[\w\-]{0,60}[\"',]{0,4}\s{1,8})(?!--|-\w(?:\s|$))[^\r\n]+", re.I)
     TAGGED = re.compile(r"(<[^<>\s/]{0,60}?" + WORDS + r"[^<>]{0,100}>)(?:<!\[CDATA\[)?[^<\r\n]+", re.I)  # <password>...
     BEFORE = re.compile(r"((?<!\w)(?:value|val|default|content|data)[\\\"']{0,8}\s{0,8}:\s{0,8})[^\r\n]{1,200}?"
-                        r"(?=(?:,|\r?\n)\s{0,40}[\\\"']{0,8}(?:name|key)[\\\"']{0,8}\s{0,8}:[\\\"'\s]{0,8}[\w.\-]{0,60}?" + WORDS + ")", re.I)
+                        r"(?=" + BETWEEN + r"(?:,|\r?\n)\s{0,40}[\\\"']{0,8}(?:name|key)[\\\"']{0,8}\s{0,8}:[\\\"'\s]{0,8}[\w.\-]{0,60}?" + WORDS + ")", re.I)
     HOLDS = re.compile(r"(?:value|val|default|content|data)\Z", re.I)
     LOGIN = re.compile(r"((?<![\w\-])(?:-u|--(?:[\w\-]{1,60}-)?user(?:name)?)[\s=]{0,8}[\"']?[^\s:=\"']{1,200}:)[^\s]+", re.I)
-    TOLD = re.compile(r"(" + WORDS + r"\w{0,40}\s{1,8}(?:(?:is|was)\s{1,8})?[\"']?)(?:(?=\S{0,200}\d)\S{4,}"
+    TOLD = re.compile(r"(" + WORDS + r"\w{0,40}" + WHOSE + r"\s{1,8}(?:(?:is|was)\s{1,8})?[\"']?)(?:(?=\S{0,200}\d)\S{4,}"
                       r"|\S{1,200}(?=\s{1,8}(?:is|was)\s{1,8}(?:refused|rejected|wrong|invalid|incorrect|denied|not)\b))", re.I)  # "bad password abc123"
     SCHEME = re.compile(r"\b(bearer|basic|digest|negotiate)\s+[\w.~+/=\-]{6,}", re.I)
     SHAPED = re.compile(
@@ -290,12 +341,6 @@ def _start():
     notes = []
     state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "loose": False, "dropped": False, "rows": 0, "due": 0.0, "full": FLUSH}
 
-    def from_program(e):
-        """Whether a signal handler (or an audit hook) of the program raised this: a TimeoutError is an OSError too.
-
-        The recorder's own come straight from a function written in C, so nothing stands below the frame that caught it."""
-        return isinstance(e, OSError) and e.__traceback__ is not None and e.__traceback__.tb_next is not None
-
     def flush(wait=False):
         # the file is opened by name each time: a program that closes every descriptor cannot make this write elsewhere
         if not (lock.acquire(True, 5) if wait else lock.acquire(False)):
@@ -323,8 +368,8 @@ def _start():
             state["full"] = FLUSH
             now = _clock()
             state["due"] = now + min(0.25, 20 * (now - began))
-        except (RecursionError, OSError) as e:  # no room, no descriptor, no space: later, perhaps
-            if from_program(e):
+        except Exception as e:  # no room, no descriptor, no space, or not allowed: later, perhaps
+            if type(e) is not RecursionError and not (mine(e) and (isinstance(e, OSError) or e.__traceback__.tb_next)):
                 raise
             state["full"] = len(buf) + FLUSH
             state["due"] = _clock() + 0.25
@@ -367,8 +412,8 @@ def _start():
     def source_of(path):
         try:
             fd = _open(path, _READ)
-        except OSError as e:
-            if from_program(e):
+        except Exception as e:
+            if type(e) is RecursionError or not mine(e):
                 raise
             return None
         try:
@@ -381,7 +426,7 @@ def _start():
                 size += len(b)
             return None
         except OSError as e:
-            if from_program(e):
+            if not mine(e):
                 raise
             return None
         finally:
@@ -566,7 +611,7 @@ def _start():
         if type(module) is not str or name[:1] == "<" or code.co_name[:1] == "<" or code.co_name == "__del__":
             return
         if name not in standard:
-            path = _realpath(name)
+            path = path_of(name)
             standard[name] = path.startswith(STDLIB) and "site-packages" not in path and "dist-packages" not in path
         if call.outs is None:
             call.outs = set()

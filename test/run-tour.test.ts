@@ -227,6 +227,8 @@ describe('values are shown safely', () => {
       ['-c', 'login(password="correct hunter2 battery")'], ['-c', 'x = 1; PGPASSWORD="a hunter2"; run("--token hunter2")'], ['a.py', "{'password': 'hunter2'}"],
       ['a.py', 'postgres://bob:hunter2@h/x'], ['a.py', '--primary-key', 'hunter2'], ['a.py', 'AZURE_PRIMARY_KEY=hunter2'], ['a.py', 'DOMAIN/bob:hunter2@h'],
       ['a.py', '{"value": "hunter2", "name": "DB_PASSWORD"}'], ['a.py', 'password for bob: hunter2'],
+      ['a.py', '- name: DB_PASSWORD\n  required: true\n  value: hunter2'], ['a.py', '{"value": "hunter2", "type": "env", "name": "DB_PASSWORD"}'],
+      ['a.py', 'bob:hunter2@sha1.example.com'], ['a.py', 'password for bob is hunter2'], ['a.py', 'password (bob): hunter2'],
     ]) expect(shownCommand(['python', ...args], repo)).not.toContain('hunter2');
     expect(shownCommand(['python', 'a.py', '--user', 'bob', 'plain'], repo)).toBe('python a.py --user bob plain');
   });
