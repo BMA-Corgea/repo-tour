@@ -54,7 +54,7 @@
   const num = (n) => Math.round(n).toLocaleString('en-US');
 
   // ---------------------------------------------------------------- the code card: the lines git gave
-  const CODE = { px: 19, cw: 11.4, lh: 27, cols: 38, x: 66 };
+  const CODE = { px: 19, cw: 11.4, lh: 27, cols: 39, x: 66 };
   const ROWS = D.code.flatMap((range, i) => [
     ...(i ? [{ gap: true }] : []),
     ...range.flatMap(({ n, text }) => {
@@ -62,7 +62,10 @@
       for (let at = 0; at < text.length || !rows.length;) {
         let end = Math.min(text.length, at + CODE.cols);
         const space = text.lastIndexOf(' ', end);
-        if (end < text.length && space > at + CODE.cols / 2) end = space + 1;      // wrap at a space when there is one
+        if (end < text.length) {                                     // wrap at a space, or after a mark: not inside a name when it can be helped
+          const mark = /^.*[^\w\s](?=\w)/.exec(text.slice(at, end + 1))?.[0].length ?? 0;
+          if (space > at + CODE.cols / 2) end = space + 1; else if (mark > CODE.cols / 2) end = at + mark;
+        }
         rows.push({ n: rows.length ? null : n, line: n, at, text: text.slice(at, end) });
         at = Math.max(end, at + 1);
       }
