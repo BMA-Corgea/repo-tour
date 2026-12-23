@@ -60,6 +60,7 @@ saying what this call does toward the answer, for someone who has not seen the c
 
 Rules for the sentences:
 - Write only about what is shown under that number. Do not name another function, file or value.
+- Say what the call does, as plain fact. Do not mention this list, its numbers or its notes.
 - Put code names in backticks. Do not state a number unless it is in the code shown.
 - No opinion, no guess about lines that are not shown.
 
@@ -83,6 +84,7 @@ const CALLED = /^(?:function|method|class|module|package|file|helper|property|de
 export function whyRefused(sentence: string, s: RunStop, rec: Recording, known: Set<string>): string | null {
   if (sentence.length < 12 || sentence.length > 260 || /[\r\n]/.test(sentence)) return 'it is not one short sentence';
   if (/[.!?]["'`)]*\s+[A-Z`]/.test(sentence)) return 'it is more than one sentence';
+  if (/\b(?:is|are) (?:marked|listed|noted)\b/i.test(sentence)) return 'it talks about the list, not the call';
   const shown = [
     s.title, s.id, s.file, String(s.depth), ...s.path, ...(s.caller ? [s.caller.name, s.caller.file, s.caller.code ?? '', String(s.caller.line ?? '')] : []),
     ...(s.via ? [outsideName(s.via)] : []), ...s.values.flat(), s.outcome.value ?? '', ...s.touches.map((t) => t.what ?? ''),

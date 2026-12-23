@@ -99,6 +99,22 @@ describe('the page of a run', () => {
     await page.context().close();
   }, 60_000);
 
+  it('sets the code names in a model\'s sentence as code, and leaves the marks out of the captions', async () => {
+    const view = path.join(dir, 'asked.html');
+    const repo = path.join(dir, 'till');
+    await runTour({ repo, cwd: repo, ask: 'How?', view, values: true, stdio: 'pipe', command: ['python3', 'app.py'], choose: {
+      choice: { provider: 'claude', model: 'stub' },
+      run: async (p) => ({ text: JSON.stringify({ stops: [{ call: Number(/^\[(\d+)\] total, in /m.exec(p)![1]), say: 'It adds up the `prices` it is given.' }] }) }) as Awaited<ReturnType<typeof import('../src/llm.js').runLlm>>,
+    } });
+    const { page, errors } = await open(390, 844);
+    await page.goto(pathToFileURL(view).href);
+    expect(await page.locator('#gtext').textContent()).toMatch(/^It adds up the prices it is given\. checkout called it from line \d+\./);
+    expect(await page.locator('#gtext code').allTextContents()).toEqual(['prices']);
+    expect(await page.evaluate(() => JSON.stringify((window as unknown as { __PLAY__: unknown }).__PLAY__))).not.toContain('`');
+    expect(errors).toEqual([]);
+    await page.context().close();
+  }, 60_000);
+
   it('plays by itself, with captions', async () => {
     const { page, errors } = await open(1440, 900);
     await page.click('#tplaybtn');

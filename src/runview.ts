@@ -72,6 +72,7 @@ button.tag:hover { background:var(--accent-soft, var(--chip)); }
 .rows > div { display:grid; grid-template-columns:84px minmax(0,1fr); gap:10px; padding:7px 0; border-top:1px solid var(--line); }
 .rows dt { color:var(--muted); }
 .rows dd { margin:0; overflow-wrap:anywhere; }
+#gtext code { font:.92em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; overflow-wrap:anywhere; }
 .rows code { font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
 .rows .v { display:block; }
 .rows .v i { font-style:normal; color:var(--muted); }
@@ -230,7 +231,10 @@ const RUN_SCRIPT = `
     path.appendChild(make('b', '', s.title));
     path.hidden = !s.path.length;
     $('gchanged').hidden = !files[s.file].changed;
-    $('gtext').textContent = s.text;
+    var words = $('gtext');
+    words.textContent = '';
+    s.lead.split('\\x60').forEach(function (t, i) { if (t) words.appendChild(i % 2 ? make('code', '', t) : document.createTextNode(t)); });
+    words.appendChild(document.createTextNode(s.text.slice(s.lead.length)));
     facts(s);
     $('gbar').style.width = ((n + 1) / stops.length * 100) + '%';
     $('gback').disabled = n === 0;
@@ -304,7 +308,7 @@ function pageStop(s: RunStop, all: RunStop[]): Record<string, unknown> {
   const least = Math.min(...all.map((x) => x.depth));
   return {
     title: s.title, file: s.file, from: s.from, def: s.def, to: s.to, lit: s.lit, codeLines: s.codeLines, times: s.times, atLeast: s.atLeast, part: s.part && s.lit.length < s.codeLines, fromName: s.lazy ? 'Started from' : 'Called from', indent: s.depth - least,
-    depthText: `${count(s.depth, 'call')} deep`, path: s.path, text: s.text, values: s.values, touches: s.touches,
+    depthText: `${count(s.depth, 'call')} deep`, path: s.path, lead: s.lead, text: s.text, values: s.values, touches: s.touches,
     from_: s.caller
       ? s.via ? `${outsideName(s.via)}, below ${s.caller.name} (${s.caller.file}, line ${s.caller.line})` : `${s.caller.name}, ${s.caller.file} line ${s.caller.line}`
       : s.via ? `${outsideName(s.via)}, line ${s.via.line}, outside this repository` : 'the command itself',
@@ -405,7 +409,7 @@ export function renderRunView(run: RunPage): string {
 
 <script>${HIGHLIGHTER}</script>
 <script>window.__RUN__ = ${embedJson(data)};</script>
-<script>window.__PLAY__ = ${embedJson(playTimeline(run.stops.map((s) => ({ title: inert(s.title), text: inert(s.text) }))))};</script>
+<script>window.__PLAY__ = ${embedJson(playTimeline(run.stops.map((s) => ({ title: inert(s.title), text: inert(s.lead.replace(/`/g, '') + s.text.slice(s.lead.length)) }))))};</script>
 <script>window.__VOICE__ = [];</script>
 <script>${TOUR_MOTION_SCRIPT}</script>
 <script>${RUN_SCRIPT}</script>

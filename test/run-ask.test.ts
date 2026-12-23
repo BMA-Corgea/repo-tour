@@ -78,6 +78,7 @@ describe('a model chooses the stops', () => {
     ['a person', 'It adds the prices for alice.', 'alice'],
     ['a function that never ran', 'It adds the prices and then calls scan.', 'calls scan'],
     ['a number in words', 'It adds up twelve prices.', 'twelve prices'],
+    ['the list it was given', 'It is marked as reaching the prices.', 'is marked as'],
     ['two sentences', 'It adds the prices. Then it takes the discount off.', 'Then it takes'],
   ])('refuses a sentence that names %s, and keeps the recorded words', async (_what, say, trace) => {
     const a = await ask((id) => [{ call: id('total'), say }]);

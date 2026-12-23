@@ -48,6 +48,8 @@ export interface RunStop {
   /** functions of other packages it called itself */
   outs: Outside[];
   thread: number;
+  /** the model's own sentence, which `text` starts with: its backticks mark code. Empty without one. */
+  lead: string;
   /** the docstring's first sentence, or '' */
   doc: string;
   text: string;
@@ -308,7 +310,7 @@ export function describeCalls(rec: Recording, ids: number[], words?: Map<number,
     return {
       call: id, title, id: `${file.path}::${f.qual}`, file: file.path,
       from: f.firstLine, def: f.defLine, to: f.endLine, parent: c.parent, lit: c.lines, codeLines: code.size, depth: c.depth, caller, via: c.via, lazy, path: above,
-      values: c.values ?? [], outcome, times: n, atLeast, part: c.part, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, text: said.join(' '),
+      values: c.values ?? [], outcome, times: n, atLeast, part: c.part, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, lead: words?.get(id) ?? '', text: said.join(' '),
     };
   });
 }
