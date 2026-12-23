@@ -34,10 +34,10 @@ beforeAll(() => {
 });
 afterAll(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
 
-async function tour(py: string, script: string, args: string[] = [], maxCalls?: number): Promise<Toured> {
+async function tour(py: string, script: string, args: string[] = [], maxCalls?: number, env = ENV): Promise<Toured> {
   const repo = path.join(dir, 'edge');
   const view = path.join(dir, `p${pages++}.html`);
-  const r = await runTour({ repo, cwd: repo, ask: null, view, values: true, env: ENV, stdio: 'pipe', command: [py, script, ...args], ...(maxCalls ? { maxCalls } : {}) });
+  const r = await runTour({ repo, cwd: repo, ask: null, view, values: true, env, stdio: 'pipe', command: [py, script, ...args], ...(maxCalls ? { maxCalls } : {}) });
   const html = r.page ? fs.readFileSync(r.page, 'utf8') : '';
   const stops = html ? (JSON.parse(/window\.__RUN__ = (.*);<\/script>/.exec(html)![1]!) as { stops: Stop[] }).stops : [];
   const by = (title: string): Stop => {
@@ -78,6 +78,20 @@ describe('the run is the same with the recorder in it', () => {
       if (!cutOff) expect([v, got.by(first).endName]).toEqual([v, 'Returned']);
     }));
   }, 120_000);
+
+  it('a sitecustomize.py of the machine that fails', async () => {
+    const bad = path.join(dir, 'bad');
+    fs.mkdirSync(bad);
+    fs.writeFileSync(path.join(bad, 'sitecustomize.py'), 'raise RuntimeError("bad site")\n');
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const env = { ...ENV, PYTHONPATH: bad };
+      const was = spawnSync(py, ['words.py'], { cwd: path.join(dir, 'edge'), env, encoding: 'utf8' });
+      const got = await tour(py, 'words.py', [], undefined, env);
+      expect([v, got.code, got.stdout, got.stderr]).toEqual([v, was.status, was.stdout, was.stderr]);
+      expect(was.stderr).toContain('bad site');
+      expect(got.by('main').endName).toBe('Returned');
+    }));
+  }, 60_000);
 
   it('an object goes when its last name does (Python 3.11 and later)', async () => {
     await Promise.all([...PYTHONS].filter(([v]) => Number(v.split('.')[1]) >= 11).map(async ([v, py]) => {

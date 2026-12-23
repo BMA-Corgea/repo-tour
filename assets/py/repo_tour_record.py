@@ -741,6 +741,8 @@ if __name__ == "sitecustomize":
     for _name in [n for n in sys.modules if n not in _before]:
         if _name not in sys.builtin_module_names and not _name.startswith("encodings"):
             del sys.modules[_name]
-    _hand_over()
-    if _go is not None:
-        _go()
+    try:
+        _hand_over()
+    finally:  # if the machine's own one fails, Python says so and carries on: so does the recording
+        if _go is not None:
+            _go()
