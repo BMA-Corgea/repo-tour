@@ -352,14 +352,23 @@ describe('short: the folder it writes in', () => {
   beforeAll(() => { home = fs.mkdtempSync(path.join(os.homedir(), 'rt-short-out-')); });
   afterAll(() => { fs.rmSync(home, { recursive: true, force: true }); });
   /** the command, with a voice that writes its times and a recorder that makes nothing */
-  function run(out: string, planFile = plan()): { code: number | null; out: string; err: string } {
+  function run(out: string, planFile = plan(), launcher = false): { code: number | null; out: string; err: string } {
     const narrate = path.join(home, 'narrate.sh'), rec = path.join(home, 'clip.mjs');
     fs.writeFileSync(narrate, `#!/bin/sh\nprintf '%s' '${JSON.stringify({ duration: 7, beats: [{ start: 0.3, end: 3.5, words: [] }, { start: 4, end: 6, words: [] }] })}' > "$2/timings.json"\n`, { mode: 0o755 });
     fs.writeFileSync(rec, 'process.exit(2);\n');
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'src/cli.ts'), 'short', planFile, '--out', out],
-      { encoding: 'utf8', env: { ...process.env, REPO_TOUR_NARRATE: narrate, REPO_TOUR_CLIP: rec } });
+    const [bin, first] = launcher ? ['bash', [path.join(ROOT, 'repo-tour')]] : [process.execPath, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'src/cli.ts')]];
+    const r = spawnSync(bin, [...first, 'short', planFile, '--out', out],
+      { encoding: 'utf8', cwd: launcher ? home : undefined, env: { ...process.env, REPO_TOUR_NARRATE: narrate, REPO_TOUR_CLIP: rec } });
     return { code: r.status, out: r.stdout, err: r.stderr };
   }
+
+  it('./repo-tour short reads the plan and --out from the folder it was typed in', () => {
+    const r = run('typed/clip', path.relative(fs.realpathSync(home), fs.realpathSync(plan())), true);
+    expect(r.out, r.err).toContain('read from git, as the plan expects');
+    expect(r.err).toContain('no clip was made'); // the stand-in recorder makes none
+    expect(r.code).toBe(2);
+    expect(fs.existsSync(path.join(home, 'typed', 'clip', 'short.html'))).toBe(true);
+  }, 30_000);
 
   it('leaves somebody\'s own files alone, though they have the names it writes', () => {
     const out = path.join(home, 'theirs');

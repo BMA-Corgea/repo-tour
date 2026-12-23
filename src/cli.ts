@@ -63,6 +63,7 @@ function writeOutput(out: string, repoRoot: string, content: string): boolean {
 import { notReadOn } from './delta.js';
 import { runPrFlow } from './prflow.js';
 import { buildPrPlan } from './prplan.js';
+import { runCommand } from './runcmd.js';
 import { buildPlan, interpretPlan, type BuildPlan } from './build/index.js';
 import type { InterpretCost } from './interpret.js';
 import { inert, inertLines } from './inert.js';
@@ -233,6 +234,29 @@ const USAGE: CommandUsage[] = [
       '  --no-interpret      ask no model; use only explanations already written',
       ...PROVIDER_FLAGS,
       '  --top N             how many ranked files to print (default 25)',
+    ],
+  },
+  {
+    names: ['run'],
+    usage: 'repo-tour run [path] [--ask QUESTION] [options] -- COMMAND ...',
+    line: ['repo-tour run <path> [--ask QUESTION] -- COMMAND ...     run a Python command, then tour only the code that ran'],
+    more: [
+      'Run a command and tour only what ran. A recorder notes the calls made in the repository while the command',
+      'runs; the page stops at up to 14 of them, with the lines that ran lit and the rest dim. Python programs only',
+      '(3.9 or later). A model is asked only with --ask, to choose the stops from what ran. The command\'s output',
+      'and exit code stay its own, and nothing is written into the repository: the page goes into repo-tour\'s own',
+      '.cache/runs/ folder.',
+      '',
+      '  <path>              the repository (default: the current folder)',
+      '  --ask QUESTION      the page\'s title. A function it names, such as requests.get, is where the tour starts',
+      '  --view FILE         write the page to FILE',
+      '  --values            show the values that were passed and returned, error messages and the whole command.',
+      '                      What looks like a secret is hidden, but this may miss some: look before you share it',
+      '  --no-values         show none of them (the default)',
+      '  --no-interpret      with --ask, do not ask a model; a fixed rule chooses the stops',
+      '  --provider ID       which model provider chooses (the providers command lists them)',
+      '  --model NAME        which of its models',
+      '  -- COMMAND ...      the command, run where you are; it needs the repository installed in its Python',
     ],
   },
   {
@@ -602,6 +626,12 @@ async function main(): Promise<void> {
     };
     process.once('SIGINT', interrupted);
     process.once('SIGTERM', interrupted);
+  }
+
+  // T-115: run a command, and tour what ran. It reads its own words: everything after `--` is the program's.
+  if (args.command === 'run') {
+    process.exitCode = await runCommand(process.argv.slice(3));
+    return;
   }
 
   if (args.command === 'pr') {
