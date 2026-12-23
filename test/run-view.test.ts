@@ -378,6 +378,29 @@ describe('the page of a run, on a phone', () => {
     await page.context().close();
   }, 60_000);
 
+  it('in Play, goes on following after a nudge, and leaves a reader who went 60 px down where they are', async () => {
+    for (const px of [8, 60]) {
+      const { page } = await open(390, 844, true);
+      await page.goto(pathToFileURL(tall).href);
+      const text = (): Promise<number> => page.evaluate(() => document.getElementById('gtext')!.getBoundingClientRect().top);
+      await pressPlay(page);
+      await playOn(page);
+      expect(await title(page)).toBe('small');
+      await page.evaluate((by) => window.scrollBy(0, by), px);
+      await page.waitForTimeout(150);
+      const reading = await text();
+      for (const name of ['fits', 'taller']) {
+        await playOn(page);
+        expect(await title(page)).toBe(name);
+        if (px === 8) {
+          expect(await look(page), `${name}, after 8 px`).toMatchObject({ name: true, first: true });
+          expect(await capsUnder(page), `${name}, after 8 px: px of its words under the buttons`).toBe(0);
+        } else expect(Math.abs(await text() - reading), `${name}, after 60 px: px the text moved`).toBeLessThanOrEqual(1);
+      }
+      await page.context().close();
+    }
+  }, 60_000);
+
   it('keeps the lit lines clear of the buttons when the phone is turned', async () => {
     const bad: string[] = [];
     let turned = 0;
