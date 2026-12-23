@@ -10,13 +10,14 @@ here and found via the reference table below.
 <!-- What is in motion right now: one line per active ticket/effort —
      what, why, where it stands, what is next. Never pruned while live. -->
 
-- **Foreman run 2026-12-23 (the audience lane; GA-30 for T-114 and T-115, GA-28 for T-100):** **T-114** landed on
-  local main at `43d24b9` and is not pushed: `repo-tour short` makes one voiced phone clip (1080x1920) of one real
-  function, read from git at a pinned commit, with the license checked. **T-115** is reviewed clean at `662bbe3` on
-  `feat/T-115-run-tour` and not landed: `repo-tour run` records a Python command and tours only the calls that ran.
-  Its full suite and the rest of its broken-copies check come first. **T-100** is on `feat/T-100-clip-stage-window` at
-  `717514e`: a clip's code panel grows as far as H.264 level 4.2 allows and is never under 420 px. Its review is not
-  finished. Filed and not started: **T-116**, **T-117** and **T-118** (the run page on a phone comes first there).
+- **Foreman run 2026-12-23 (the audience lane; GA-30 for T-114 and T-115, GA-28 for T-100):** **T-114** (`43d24b9`) and
+  **T-115** (`83824ac`) landed on local main, are not pushed, and wait at uat for the owner's accept. `repo-tour short`
+  makes one voiced phone clip (1080x1920) of one real function, read from git at a pinned commit, with the license checked.
+  `repo-tour run` records a Python command and tours only the calls that ran. The full suite on T-115's files: 1400
+  passed, 0 failed, 2 skipped. Two fixes to T-115 are being built on `fix/T-115-before-push`: during Play on a phone, a small
+  nudge stops the page following; and a clip plan that shows two functions in one stop can say lines didn't run when they
+  did. **T-100** is on `feat/T-100-clip-stage-window` at `717514e`: a clip's code panel grows as far as H.264 level 4.2
+  allows and is never under 420 px. Its review found two medium problems, not fixed. Filed: **T-116**, **T-117**, **T-118**.
 - **Foreman run 2026-12-09 (the tour lane):** **T-104** is built, reviewed twice and voiced on a branch, and not
   landed: `fix/T-104-env-heard-as-end` at `d8a7ccd`, pushed. When the ear mishears a short file word said right after
   its own folder ("the picks engine's env", from `picks/env.py`), the voice says it as letters ("E N V") and the screen
@@ -117,7 +118,7 @@ here and found via the reference table below.
 - **T-111** (bug) — T-67's test calls claude -p live when .cache/interpret is cold — intake
 - **T-112** (feature) — T-106 follow-ups: Mocha and node:test naming, grammar versions shared with stat… — intake
 - **T-113** (bug) — llm: an uncaught EPIPE when the model program exits before reading its prompt — intake
-- **T-115** (feature) — Ask a repo a question and watch the real run answer it: a tour whose stops are … — auto-review
+- **T-115** (feature) — Ask a repo a question and watch the real run answer it: a tour whose stops are … — uat
 - **T-114** (feature) — repo-tour short: a phone-shaped voiced clip (1080x1920) of one real function, c… — uat
 - **T-116** (feature) — T-114 follow-ups: repo-tour short's leftover edges, and whether main's other gi… — refine
 - **T-117** (bug) — tour-voice's Pause and Play test times the machine: read the voice's position i… — intake
