@@ -151,6 +151,31 @@ describe('T-115: the launcher has the commands that the README and the help name
       expect([...listing(repo), ...listing(home)]).toEqual(before);
     }, 40_000);
   }
+
+  /** The launcher with a stand-in for node that says it is this version, and notes whatever else it is asked. */
+  const withNode = (version: string, ...args: string[]): { status: number | null; err: string; out: string; asked: string } => {
+    const bin = fs.mkdtempSync(path.join(scratch, 'node-')), asked = path.join(bin, 'asked');
+    fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\nif [ "$1" = -v ]; then echo ${version}; else echo "$@" >> '${asked}'; fi\n`, { mode: 0o755 });
+    const r = spawnSync('bash', [path.join(ROOT, 'repo-tour'), ...args], { cwd: repo, env: { ...env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 30_000 });
+    return { status: r.status, err: r.stderr, out: r.stdout, asked: fs.existsSync(asked) ? fs.readFileSync(asked, 'utf8') : '' };
+  };
+
+  it('./repo-tour refuses a Node older than 20.6, and starts nothing with it', () => {
+    for (const version of ['v20.5.1', 'v20.0.0', 'v18.20.4']) for (const args of [['run', repo, '--', 'python3', 'x.py'], ['short', 'plan.json'], ['list']]) {
+      const r = withNode(version, ...args);
+      expect(r, `${args[0]} on ${version}`).toEqual({ status: 1, err: `✗ node ${version} is too old — repo-tour needs Node 20.6 or newer.\n`, out: '', asked: '' });
+    }
+    expect(withNode('v20.5.1', 'doctor').out).toContain('! node v20.5.1 — needs 20.6 or newer');
+  }, 40_000);
+
+  it('./repo-tour takes Node 20.6 and everything after it', () => {
+    for (const version of ['v20.6.0', 'v20.19.4', 'v21.0.0', 'v22.3.0']) {
+      const r = withNode(version, 'list');
+      expect(r.err, version).toBe('');
+      expect(r.asked, version).toContain('cli.ts list');
+    }
+    expect(withNode('v20.6.0', 'doctor').out).toContain('✓ node v20.6.0');
+  }, 40_000);
 });
 
 describe('a command with --help or -h prints its usage and does nothing else', () => {

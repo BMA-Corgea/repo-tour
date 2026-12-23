@@ -11,7 +11,7 @@ git clone https://github.com/BMA-Corgea/repo-tour
 cd repo-tour
 ```
 
-You need git and Node 20 or later. `run` also needs Python 3.9 or later. The packages repo-tour uses are
+You need git and Node 20.6 or later. `run` also needs Python 3.9 or later. The packages repo-tour uses are
 installed the first time you run it. Type every command on this page in the `repo-tour` folder.
 
 There are two ways in. **To tour a repository:**
@@ -112,7 +112,7 @@ EOF
 The folder after `run` is the code to tour. The command after `--` is what to run.
 
 To tour a package, install it from its own folder first, so that Python runs the copy you are touring. This does
-that for `requests`, in a Python environment of its own:
+that for `requests`, in a Python environment of its own. `requests` itself needs Python 3.10 or later:
 
 ```bash
 git clone https://github.com/psf/requests ~/code/requests
