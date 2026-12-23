@@ -73,6 +73,10 @@ Ollama model ship as providers; adding another is one entry in `src/llm.ts`.
   contents of your repositories.
 - `repo-tour tour <path> --view out.html` exports a single self-contained file that opens
   offline — the whole repo page, the tour, and the notes panel, with no network at all.
+- `repo-tour short <plan.json> --out DIR` turns a plan into one phone clip: 1080 x 1920, under a
+  minute, voiced, with captions. Every line of code in it is read from git at the commit the
+  plan names, and a plan whose lines differ from that commit is refused. It needs the motion
+  kit's `narrate` and `clip.mjs`, named in `REPO_TOUR_NARRATE` and `REPO_TOUR_CLIP`.
 - Four skins, and adding one is a single CSS file plus a row in `src/skins.ts`.
 - Consumed as a package (`repo-tour/skins`, `repo-tour/digest`, …) by another front end: a
   git dependency builds `dist/` on install via `prepare`; a `file:` dependency needs `dist/`
