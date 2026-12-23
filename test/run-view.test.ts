@@ -239,6 +239,169 @@ describe('the page of a run, on a phone', () => {
     await page.context().close();
   }, 60_000);
 
+  it('lays the page out again when the width of the screen changes', async () => {
+    /** Where the parts of the page are, on the page and in each other, and which code line the pane starts at. */
+    const layout = (p: Page): Promise<unknown> => p.evaluate(() => {
+      window.scrollTo(0, 0);
+      const at = (id: string): number[] => { const r = document.getElementById(id)!.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+      return { name: at('ghead'), nameIsIn: document.getElementById('ghead')!.parentElement!.id || 'the side', code: at('code'), side: at('side'), list: at('path'), from: Math.round(document.getElementById('code')!.scrollTop) };
+    });
+    const WIDE: [number, number] = [1440, 900], widths: [number, number][] = [PHONES[0]!, WIDE, PHONES[0]!, PHONES[1]!, WIDE];
+    // what a page opened at each width looks like is what the turned page has to look like
+    const opened = new Map<number, unknown>();
+    for (const [w, h] of [WIDE, ...PHONES]) {
+      const { page } = await open(w, h, true);
+      await page.goto(pathToFileURL(tall).href);
+      await goTo(page, 'fits');
+      opened.set(w, await layout(page));
+      await page.context().close();
+    }
+    const { page, errors: e } = await open(...WIDE, true);
+    await page.goto(pathToFileURL(tall).href);
+    await goTo(page, 'fits');
+    for (const [k, [width, height]] of widths.entries()) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      expect(await layout(page), `turn ${k + 1}, to ${width} px`).toEqual(opened.get(width));
+    }
+    expect(e).toEqual([]);
+    await page.context().close();
+  }, 60_000);
+
+  it('keeps the captions in sight with the lit lines while Play runs', async () => {
+    const { page } = await open(349, 700, true);
+    await page.goto(pathToFileURL(tall).href);
+    await page.click('#tplaybtn');
+    for (let n = 0; n < 3; n++) {
+      await page.click('#gnext');
+      const at = await page.evaluate(() => {
+        const box = (id: string): DOMRect => document.getElementById(id)!.getBoundingClientRect();
+        const pane = box('code'), cap = box('tcap'), end = Math.min(pane.bottom, cap.top, document.getElementById('gnext')!.parentElement!.getBoundingClientRect().top);
+        const lit = [...document.querySelectorAll('#code tr.hit')].map((r) => r.getBoundingClientRect());
+        return {
+          playing: document.getElementById('tplay')!.classList.contains('playing'), words: document.getElementById('tcap')!.textContent!.length > 0,
+          under: Math.max(0, Math.round(cap.bottom - document.getElementById('gnext')!.parentElement!.getBoundingClientRect().top)),
+          lit: lit.some((r) => r.top >= Math.max(0, pane.top) - 1 && r.bottom <= end + 1),
+        };
+      });
+      expect(at, `at ${await title(page)}`).toEqual({ playing: true, words: true, under: 0, lit: true });
+    }
+    await page.context().close();
+  }, 60_000);
+
+  /** Let Play go on to its next stop by itself, and hold it there. */
+  const playOn = (p: Page): Promise<void> => p.evaluate(() => new Promise<void>((done) => {
+    const play = (window as unknown as { __tourPlay: { rate: number } }).__tourPlay;
+    document.addEventListener('tour:stop', () => { play.rate = 1e-6; setTimeout(done, 150); }, { once: true });
+    play.rate = 1000;
+  }));
+  /** Press Play where the page stands: a click of the test's own would first scroll the button into sight. */
+  const pressPlay = async (p: Page): Promise<void> => {
+    await p.evaluate(() => { (window as unknown as { __tourPlay: { rate: number } }).__tourPlay.rate = 1e-6; document.getElementById('tplaybtn')!.click(); });
+    await p.waitForTimeout(150);
+  };
+  const capsUnder = (p: Page): Promise<number> => p.evaluate(() => Math.max(0, Math.round(document.getElementById('tcap')!.getBoundingClientRect().bottom - document.getElementById('gnext')!.parentElement!.getBoundingClientRect().top)));
+  const panelTop = (p: Page): Promise<number> => p.evaluate(() => document.getElementById('codepanel')!.getBoundingClientRect().top);
+
+  it('shows the first stop\'s words as soon as Play is pressed at the top of the page', async () => {
+    for (const [w, h] of PHONES) for (const view of [file, tall]) {
+      const { page } = await open(w, h, true);
+      await page.goto(pathToFileURL(view).href);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      await pressPlay(page);
+      const at = await page.evaluate(() => {
+        const cap = document.getElementById('tcap')!, r = cap.getBoundingClientRect();
+        return { stop: (window as unknown as { __tour: { index(): number } }).__tour.index(), words: cap.textContent!.length > 0, over: r.top >= 0, under: Math.max(0, Math.round(r.bottom - document.getElementById('gnext')!.parentElement!.getBoundingClientRect().top)) };
+      });
+      expect(at, `${w} x ${h}, ${path.basename(view)}`).toEqual({ stop: 0, words: true, over: true, under: 0 });
+      expect(await look(page)).toMatchObject({ name: true, first: true });
+      await page.context().close();
+    }
+  }, 60_000);
+
+  // Chrome holds the text in place by itself when something above it changes height; Safari doesn't
+  for (const holds of [true, false]) it(`in Play, follows the stops until the reader scrolls, and again from the next press${holds ? '' : ', in a browser that does not hold the text in place'}`, async () => {
+    const { page, errors: e } = await open(390, 844, true);
+    await page.goto(pathToFileURL(tall).href);
+    if (!holds) await page.addStyleTag({ content: '* { overflow-anchor:none !important; }' });
+    const text = (): Promise<number> => page.evaluate(() => document.getElementById('gtext')!.getBoundingClientRect().top);
+    await pressPlay(page);
+    for (const name of ['small', 'fits', 'taller']) {
+      await playOn(page);
+      expect(await title(page)).toBe(name);
+      expect(await look(page), name).toMatchObject({ name: true, first: true });
+      expect(await capsUnder(page), `${name}, px of its words under the buttons`).toBe(0);
+    }
+    await page.click('#gback');
+    await page.click('#gback');
+    await page.waitForTimeout(150);
+    // down to the text under the code, with some of Play still in sight: out of sight, Play waits
+    await page.evaluate(() => window.scrollBy(0, document.getElementById('tplay')!.getBoundingClientRect().bottom - 60));
+    await page.waitForTimeout(150);
+    expect(await panelTop(page)).toBeLessThan(-100);
+    const reading = await text();
+    for (const name of ['fits', 'taller']) {
+      await playOn(page);
+      expect(await title(page)).toBe(name);
+      expect(await panelTop(page), `${name}, by itself`).toBeLessThan(-100);
+      expect(Math.abs(await text() - reading), `${name}, px the text moved`).toBeLessThanOrEqual(1);
+    }
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.waitForTimeout(150);
+    expect(await panelTop(page), 'turned').toBeLessThan(-100);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(150);
+    await page.click('#gback');
+    expect(await title(page)).toBe('fits');
+    expect(await look(page), 'Back').toMatchObject({ name: true, first: true, last: true });
+    await page.waitForTimeout(150);
+    await playOn(page);
+    expect(await look(page), 'after Back').toMatchObject({ name: true, first: true });
+    expect(e).toEqual([]);
+    await page.context().close();
+  }, 60_000);
+
+  it('keeps the lit lines clear of the buttons when the phone is turned', async () => {
+    const bad: string[] = [];
+    let turned = 0;
+    for (const [w, h] of PHONES) for (const [a, b] of [[w, h], [h, w]] as const) for (const view of [file, tall]) {
+      const { page } = await open(a, b, true);
+      await page.goto(pathToFileURL(view).href);
+      while (!(await page.locator('#gnext').isDisabled())) {
+        await page.click('#gnext');
+        await page.waitForTimeout(60);
+        await page.setViewportSize({ width: b, height: a });
+        await page.waitForTimeout(60);
+        const s = await look(page);
+        turned++;
+        if (!s.name || !s.first || (s.span <= a - 140 && !s.last)) bad.push(`${a} x ${b} turned, ${await title(page)}`);
+        await page.setViewportSize({ width: a, height: b });
+        await page.waitForTimeout(60);
+      }
+      await page.context().close();
+    }
+    expect(bad).toEqual([]);
+    expect(turned).toBeGreaterThan(30);
+  }, 90_000);
+
+  it('keeps a line number on one line when the text is twice the size', async () => {
+    const repo = path.join(dir, 'long'), view = path.join(dir, 'long.html');
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, 'app.py'), `${'# a note\n'.repeat(10_000)}def far():\n    return 1\n\nfar()\n`);
+    await runTour({ repo, cwd: repo, ask: 'What runs?', view, values: true, stdio: 'pipe', command: ['python3', 'app.py'] });
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    const page = await ctx.newPage();
+    await page.goto(pathToFileURL(view).href);
+    await page.addStyleTag({ content: 'html { -webkit-text-size-adjust:200% !important; text-size-adjust:200% !important; }' });
+    const at = await page.evaluate(() => ['L999', 'L1034', 'L10002'].map((id) => {
+      const td = document.querySelector(`#${id} td.gut`)!, g = document.createRange();
+      g.selectNodeContents(td);
+      return { number: td.textContent, size: getComputedStyle(td).fontSize, lines: new Set([...g.getClientRects()].map((r) => Math.round(r.top))).size };
+    }));
+    expect(at).toEqual(['999', '1034', '10002'].map((number) => ({ number, size: '26px', lines: 1 })));
+    await ctx.close();
+  }, 60_000);
+
   it('has no control under 44 px high', () => {
     expect([...new Set(looks.flatMap((l) => l.look.low))]).toEqual([]);
     expect(looks.some((l) => l.look.folds > 0) && looks.some((l) => l.look.tags > 0)).toBe(true);

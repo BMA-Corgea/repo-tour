@@ -105,6 +105,7 @@ button.tag:hover { background:var(--accent-soft, var(--chip)); }
   #skinpick { font-size:16px; }  /* under 16, a phone zooms in on the picker */
   #path button { align-items:center; }
   #code td { vertical-align:baseline; }
+  #code td.gut { overflow-wrap:normal; }  /* a line's number stays whole at any size of text */
   #code button.tag { position:relative; isolation:isolate; min-width:44px; min-height:44px; padding:0 10px; border-color:transparent; background:none; }
   #code button.tag::before { content:''; position:absolute; inset:10px 0; z-index:-1; border:1px solid var(--accent); border-radius:12px; background:var(--bg); }
   #code button.tag:hover::before { background:var(--accent-soft, var(--chip)); }
@@ -206,6 +207,7 @@ const RUN_SCRIPT = `
   // On a phone the stop's name moves to the head of its code, and the list goes last in the page as it does on the screen.
   var phone = window.matchMedia('(max-width:900px)'), panel = $('codepanel'), nav = $('gnext').parentNode, wide = window.innerWidth;
   var EDGE = 6;  // px of the page left in sight over and under the panel
+  var stood = 0, away = false;  // where the panel was on the screen when the page last went to a stop, and whether the reader has scrolled since
   function place() {
     var head = $('ghead'), files = $('path').parentNode, layout = files.parentNode, body = nav.parentNode;
     if (phone.matches) { panel.insertBefore(head, code); layout.appendChild(files); }
@@ -247,8 +249,24 @@ const RUN_SCRIPT = `
     var r = panel.getBoundingClientRect(), top = r.top;
     if (r.height > room() - 2 * EDGE + 1) top += above();
     if (top < 0 || r.bottom > room()) window.scrollTo({ top: window.scrollY + top - EDGE, behavior: 'instant' });
+    stand();
+  }
+  /** The page is at its stop. Taken again two frames on, when the browser has made its own small corrections to the scroll. */
+  function stand() {
+    function take() { stood = panel.getBoundingClientRect().top; away = false; }
+    take();
+    requestAnimationFrame(function () { requestAnimationFrame(take); });
   }
   if (phone.matches) place();
+  window.addEventListener('scroll', function () {
+    if (window.innerWidth === wide) away = phone.matches && Math.abs(panel.getBoundingClientRect().top - stood) > 1;
+  }, { passive: true });
+  // Play shows its captions under the code. This runs after Play's own listener, so they are there to make room for.
+  document.addEventListener('click', function (e) {
+    if (!phone.matches || !e.target.closest('#tplaybtn') || !$('tplay').classList.contains('playing')) return;
+    if (panel.offsetHeight > room() - 2 * EDGE) rest(stops[i]);
+    bring();
+  });
   // a phone's address bar changes the height as the page scrolls: only a new width is a new layout
   window.addEventListener('resize', function () {
     if (window.innerWidth === wide) return;
@@ -256,6 +274,7 @@ const RUN_SCRIPT = `
     var was = $('ghead').parentNode === panel;
     if (was !== phone.matches) place();
     if (was || phone.matches) rest(stops[i]);
+    if (phone.matches && !away) bring();
   });
 
   function row(dl, name, fill) {
@@ -284,9 +303,9 @@ const RUN_SCRIPT = `
     });
   }
 
-  function show(n, opts) {
+  function show(n, opts, asked) {
     if (n < 0 || n >= stops.length) return Promise.resolve({ index: i, seeked: false, superseded: false });
-    var before = motion ? motion.capture() : null, s = stops[n], opened = i < 0;
+    var before = motion ? motion.capture() : null, s = stops[n], opened = i < 0, under = $('tplay').getBoundingClientRect().top;
     i = n;
     show_file(s.file);
     light(s, n);
@@ -311,7 +330,14 @@ const RUN_SCRIPT = `
     words.appendChild(document.createTextNode(s.text.slice(s.lead.length)));
     facts(s);
     // the stop's name can take more lines than the last one's did
-    if (phone.matches) { rest(s); if (!opened) bring(); }
+    if (phone.matches) {
+      rest(s);
+      if (opened) stand();
+      else if (!(asked && away && $('tplay').classList.contains('playing'))) bring();
+      // Play goes on by itself, and the reader has scrolled away. What they read under the code stays where it is on the
+      // screen when the code above it takes more room or less: Chrome sees to that itself, Safari doesn't.
+      else if (panel.getBoundingClientRect().top < 0) window.scrollBy({ top: $('tplay').getBoundingClientRect().top - under, behavior: 'instant' });
+    }
     $('gbar').style.width = ((n + 1) / stops.length * 100) + '%';
     $('gback').disabled = n === 0;
     $('gnext').disabled = n === stops.length - 1;
@@ -353,7 +379,7 @@ const RUN_SCRIPT = `
       if (typeof n !== 'number' || n % 1 !== 0 || n < 0 || n >= stops.length) {
         return Promise.reject(new RangeError('no stop ' + n + ': this tour has ' + stops.length));
       }
-      return show(n, opts);
+      return show(n, opts, true);
     },
     seek: function () { if (motion) motion.seek(); },
     moving: function () { return !!(motion && motion.moving()); }
