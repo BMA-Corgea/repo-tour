@@ -10,6 +10,13 @@ here and found via the reference table below.
 <!-- What is in motion right now: one line per active ticket/effort —
      what, why, where it stands, what is next. Never pruned while live. -->
 
+- **Foreman run 2026-12-23 (the audience lane; GA-30 for T-114 and T-115, GA-28 for T-100):** **T-114** landed on
+  local main at `43d24b9` and is not pushed: `repo-tour short` makes one voiced phone clip (1080x1920) of one real
+  function, read from git at a pinned commit, with the license checked. **T-115** is reviewed clean at `662bbe3` on
+  `feat/T-115-run-tour` and not landed: `repo-tour run` records a Python command and tours only the calls that ran.
+  Its full suite and the rest of its broken-copies check come first. **T-100** is on `feat/T-100-clip-stage-window` at
+  `717514e`: a clip's code panel grows as far as H.264 level 4.2 allows and is never under 420 px. Its review is not
+  finished. Filed and not started: **T-116**, **T-117** and **T-118** (the run page on a phone comes first there).
 - **Foreman run 2026-12-09 (the tour lane):** **T-104** is built, reviewed twice and voiced on a branch, and not
   landed: `fix/T-104-env-heard-as-end` at `d8a7ccd`, pushed. When the ear mishears a short file word said right after
   its own folder ("the picks engine's env", from `picks/env.py`), the voice says it as letters ("E N V") and the screen
@@ -99,7 +106,6 @@ here and found via the reference table below.
 - **T-90** (feature) — a spoken tour keeps each stop's names, so a misheard name no longer silences a stop — landed `2670b1b`, at uat; its accept is the owner's
 - **T-91** (bug) — An unknown option is dropped silently: repo-tour tour --hlep runs a whole tour — intake
 - **T-92** (bug) — repo-tour tour help crashes with a raw file-not-found stack trace — intake
-- **T-100** (feature) — A clip's code panel takes the window's size again (T-88 item 20) — intake; waits on the owner's call (H.264 level)
 - **T-103** (feature) — A code name's dropped parts may be said aloud: 'slash api slash pick' for /api/pick — intake
 - **T-104** (bug) — autoSQL's stop 10 stays silent: the ear hears 'engine's env' as 'engine's end' — built on `fix/T-104-env-heard-as-end` (`d8a7ccd`, pushed), at refine; its spec_ready and merge are the owner's
 - **T-105** (bug) — An architecture stop reads 'It is imports demo.': a part that only imports gets… — intake
@@ -111,6 +117,12 @@ here and found via the reference table below.
 - **T-111** (bug) — T-67's test calls claude -p live when .cache/interpret is cold — intake
 - **T-112** (feature) — T-106 follow-ups: Mocha and node:test naming, grammar versions shared with stat… — intake
 - **T-113** (bug) — llm: an uncaught EPIPE when the model program exits before reading its prompt — intake
+- **T-115** (feature) — Ask a repo a question and watch the real run answer it: a tour whose stops are … — auto-review
+- **T-114** (feature) — repo-tour short: a phone-shaped voiced clip (1080x1920) of one real function, c… — uat
+- **T-116** (feature) — T-114 follow-ups: repo-tour short's leftover edges, and whether main's other gi… — refine
+- **T-117** (bug) — tour-voice's Pause and Play test times the machine: read the voice's position i… — intake
+- **T-100** (feature) — A clip's code panel takes the window's size again (T-88 item 20) — auto-review
+- **T-118** (bug) — repo-tour run: small gaps left by T-115's last check (a script folder ending in… — intake
 
 ## Waiting on
 
@@ -120,10 +132,12 @@ here and found via the reference table below.
 - **T-21** and **T-33** — the owner said "not now" (GA-14, GA-15). **T-19** — parked by the owner (GA-13).
 - **T-81**, **T-89** and **T-90** wait at uat on the owner since 2026-12-08 (landed `40e1057`, `122cf84` and
   `2670b1b` under GA-28). Their accepts are his, and each `uat.md` says what to look at. No page was sent, because he
-  was away. **T-100** waits on his call about the H.264 level. **T-55**, **T-68** and **T-88** are parked for the owner.
+  was away. **T-55**, **T-68** and **T-88** are parked for the owner.
 - **T-106** — landed `f75e340` (GA-29); waits at uat for the owner's accept since 2026-12-12. Its spec gate was cleared
   on-behalf, so the tracker's spec_ready line for it was stale.
 - **T-107** — landed `7648e90` (GA-29); waits at uat for the owner's accept since 2026-12-12. `.autodev/evidence/T-107/uat.md` says how to see it work
+- **T-115** — not waiting on the owner yet; its spec gate cleared under GA-30. It lands after its suite, then waits for his accept.
+- **T-114** — landed `43d24b9` (GA-30), not pushed; waits at uat for the owner's accept since 2026-12-23.
 
 ## Recent past (~15 items / ~30 days)
 
