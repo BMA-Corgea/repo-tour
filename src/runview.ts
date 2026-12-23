@@ -207,6 +207,7 @@ const RUN_SCRIPT = `
   // On a phone the stop's name moves to the head of its code, and the list goes last in the page as it does on the screen.
   var phone = window.matchMedia('(max-width:900px)'), panel = $('codepanel'), nav = $('gnext').parentNode, wide = window.innerWidth;
   var EDGE = 6;  // px of the page left in sight over and under the panel
+  var NUDGE = 48;  // px: a thumb resting on the screen moves the page less than this, and a reader going to the text moves it more
   var stood = 0, away = false;  // where the panel was on the screen when the page last went to a stop, and whether the reader has scrolled since
   function place() {
     var head = $('ghead'), files = $('path').parentNode, layout = files.parentNode, body = nav.parentNode;
@@ -259,7 +260,7 @@ const RUN_SCRIPT = `
   }
   if (phone.matches) place();
   window.addEventListener('scroll', function () {
-    if (window.innerWidth === wide) away = phone.matches && Math.abs(panel.getBoundingClientRect().top - stood) > 1;
+    if (window.innerWidth === wide) away = phone.matches && Math.abs(panel.getBoundingClientRect().top - stood) > NUDGE;
   }, { passive: true });
   // Play shows its captions under the code. This runs after Play's own listener, so they are there to make room for.
   document.addEventListener('click', function (e) {
