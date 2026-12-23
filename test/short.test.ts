@@ -4,6 +4,8 @@
  *   - The code on screen is git's, at the commit the plan pins. The command is run on a real repository: a plan whose
  *     lines, tag, version or license differ from that commit is refused before anything is voiced, and a later edit to
  *     the working tree changes nothing. Neither does a replace ref or a config planted in the repository.
+ *   - A license is shown by name only when the whole file is that license; any other file is credited by its path. A
+ *     file that a partial clone hasn't downloaded is said to be that, and nothing is fetched.
  *   - The page's own script, run on a canvas that writes down what it is told, draws a gap mark where lines are left
  *     out and nowhere else.
  *   - The command writes in a new folder, an empty one or its own, never over somebody's files.
@@ -19,19 +21,80 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { captionsOf, fillFacts, licensesIn, prepareShort, shortPage, versionsOf, type ShortPlan } from '../src/short.js';
+import { captionsOf, fillFacts, prepareShort, shortPage, versionsOf, type ShortPlan } from '../src/short.js';
+import { licenseOf } from '../src/licenses.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILE = "// the order spells words\n\nexport let letters =\n  'zq10pxhimself'\n";
 const MIT = `The MIT License (MIT)
 
+Copyright (c) 2017 Ann Lee <ann@example.com>
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software, to deal in the Software without restriction, subject to the following conditions:
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 `;
-const GPL = 'GNU GENERAL PUBLIC LICENSE\n   Version 3, 29 June 2007\n\nA program under the MIT License (MIT) may be combined with it.\n';
+const ISC = `Copyright (c) 1996 - 2026, Ann Lee, <ann@example.com>
+
+Permission to use, copy, modify, and distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright
+notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+`;
+const DISCLAIMER = `THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+`;
+/** `third` and `more` are what follows the two conditions: BSD-3's own third one, or terms somebody added */
+const BSD = (third = '', more = ''): string => `Copyright (c) 2006-2020, Ann Lee
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+${third}
+${more}
+${DISCLAIMER}`;
+const NEITHER = '    * Neither the name of Letters nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.';
+const AGPL = fs.readFileSync(path.join(ROOT, 'LICENSE.txt'), 'utf8');
+/** Real files' added or changed words, each in the license its project's file starts from, and the name it isn't. */
+const CHANGED: Record<string, [name: string, text: string]> = {
+  'kimi-k2': ['MIT', `${MIT.replace('The MIT License (MIT)', 'Modified MIT License')}\nOur only modification part is that, if the Software is used for any of your commercial products or services that have\nmore than 100 million monthly active users, you shall prominently display "Kimi K2" on the user interface.\n`],
+  'minimax-m2': ['MIT', `${MIT}\nOur only modification is that, if the Software is used for any of your commercial products, you shall prominently display “MiniMax M2”.\n`],
+  'open-webui': ['BSD-3', BSD(NEITHER, '4. Notwithstanding any other provision of this License, licensees are strictly prohibited from altering, removing, obscuring, or replacing any "Open WebUI" branding.')],
+  edk2: ['BSD-2', BSD('', 'Subject to the terms and conditions of this license, each copyright holder and contributor hereby grants to those receiving rights under this license a patent license.')],
+  curl: ['ISC', `COPYRIGHT AND PERMISSION NOTICE\n\n${ISC}\nExcept as contained in this notice, the name of a copyright holder shall not be used in advertising.\n`],
+  'fsl-1.1-mit': ['MIT', `# Functional Source License, Version 1.1, MIT Future License\n\nA Permitted Purpose is any purpose other than a Competing Use.\n\n${MIT}`],
+  'on-its-copyright-line': ['MIT', MIT.replace('<ann@example.com>', '<ann@example.com>, for use by schools only')],
+  'in-the-holder\'s-place': ['BSD-3', BSD(NEITHER.replace('Letters', 'Letters, which may not be sold,'))],
+  'after-the-holder': ['MIT', MIT.replace('<ann@example.com>', 'Not For Sale.').replace('Lee Not', 'Lee. Not')],
+  'in-capitals': ['MIT', `${MIT}\nCOPYRIGHT HOLDERS FORBID ITS SALE.\n`],
+  'one-word': ['MIT', MIT.replace('and/or sell', 'but not sell')],
+};
 let dir = '', repo = '', commit = '';
 const git = (...a: string[]): string => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }).trim();
 
@@ -42,8 +105,12 @@ beforeAll(() => {
   git('init', '-q');
   fs.writeFileSync(path.join(repo, 'letters.js'), FILE);
   fs.writeFileSync(path.join(repo, 'LICENSE'), MIT);
-  fs.writeFileSync(path.join(repo, 'COPYING'), GPL);
-  fs.writeFileSync(path.join(repo, 'BOTH'), `${GPL}\n${MIT}`);
+  fs.writeFileSync(path.join(repo, 'COPYING'), AGPL);
+  fs.writeFileSync(path.join(repo, 'BOTH'), `${AGPL}\n${MIT}`);
+  for (const [name, text] of [...Object.entries(CHANGED).map(([n, [, t]]) => [n, t]), ['isc', ISC],
+    ['mit-broken-elsewhere', MIT.replace('OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY', 'OR\nCOPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY')], ['bsd-2', BSD()], ['bsd-3', BSD(NEITHER)], ['apache', fs.readFileSync(path.join(ROOT, 'node_modules/typescript/LICENSE.txt'), 'utf8')]] as const) {
+    fs.mkdirSync(path.join(repo, 'terms', name), { recursive: true }); fs.writeFileSync(path.join(repo, 'terms', name, 'LICENSE'), text);
+  }
   fs.writeFileSync(path.join(repo, 'turned.js'), `let safe = 1 // ${String.fromCharCode(0x202e)}2 = efas\n`);
   fs.symlinkSync('letters.js', path.join(repo, 'linked.js'));
   fs.symlinkSync('LICENSE', path.join(repo, 'The MIT License'));
@@ -114,7 +181,7 @@ describe('short: the code on screen is the commit\'s', () => {
     expect(says((p) => { p.repo.tag = 'v9'; })).toContain('tag v9 is not in');
     expect(says((p) => { p.repo.commit = '0'.repeat(40); delete p.repo.tag; delete p.repo.version; })).toContain('has no commit 0000000');
     expect(says((p) => { p.repo.commit = commit.slice(0, 8); })).toContain('full commit id');
-    expect(says((p) => { p.repo.license.expect = 'Apache License'; })).toContain('the license can\'t be shown as MIT');
+    expect(says((p) => { p.repo.license.expect = 'Apache License'; })).toContain('LICENSE at ' + commit.slice(0, 7) + ' doesn\'t say "Apache License"');
   });
 
   it('shows only the version its tag names, and none without a tag', () => {
@@ -130,17 +197,25 @@ describe('short: the code on screen is the commit\'s', () => {
     for (const [tag, not] of [['v1.0.0-2', '2'], ['v1.0@3', '3'], ['go1.21', '21'], ['v1.10', '1.1']] as const) expect(versionsOf(tag)).not.toContain(not);
   });
 
-  it('shows a license by its name only when the file is that license, and no name it cannot check', () => {
-    expect(says((p) => { p.repo.license.name = 'GPL-3.0'; })).toContain('LICENSE at ' + commit.slice(0, 7) + ' reads as MIT');
-    expect(says((p) => { p.repo.license = { name: 'MIT', file: 'COPYING', expect: 'Version' }; })).toContain('reads as GPL-3.0');
-    expect(says((p) => { p.repo.license.file = 'BOTH'; })).toContain('reads as MIT and GPL-3.0');
-    expect(says((p) => { p.repo.license.name = 'Free'; })).toContain('not one that can be checked');
-    expect(says((p) => { p.repo.license = { name: 'GPL-3.0', file: 'COPYING', expect: 'Version 3' }; })).toBe('accepted');
-    const bsd = 'Redistribution and use in source and binary forms, with or without\nmodification, are permitted. Redistributions in binary form must reproduce the notice.';
-    expect(licensesIn(bsd)).toEqual(['BSD-2']);
-    expect(licensesIn(`${bsd} The name may not be used to endorse or promote products.`)).toEqual(['BSD-3']);
-    expect(licensesIn(`${MIT}\n${bsd}`)).toEqual(['MIT', 'BSD-2']);
-    expect(licensesIn(`"Commons Clause" License Condition v1.0\n${MIT}`)).toEqual([]);
+  it('shows a license by its name only when the whole file is that license, and offers a credit that is true instead', () => {
+    const named = (name: string, file: string, expect = 'opyright') => (p: ShortPlan): void => { p.repo.license = { name, file, expect }; };
+    const at = commit.slice(0, 7), offer = (file: string): string => `leave "repo.license.name" out, and the clip says "license: see ${file}"`;
+    for (const [name, file] of [['MIT', 'LICENSE'], ['MIT', 'terms/mit-broken-elsewhere/LICENSE'], ['ISC', 'terms/isc/LICENSE'], ['BSD-2', 'terms/bsd-2/LICENSE'], ['BSD-3', 'terms/bsd-3/LICENSE'], ['BSD-3-Clause', 'terms/bsd-3/LICENSE'], ['Apache-2.0', 'terms/apache/LICENSE'], ['Apache 2.0', 'terms/apache/LICENSE'], ['AGPL-3.0', 'COPYING']] as const) {
+      expect([file, says(named(name, file))]).toEqual([file, 'accepted']);
+    }
+    for (const [of, [name]] of Object.entries(CHANGED)) {
+      const file = `terms/${of}/LICENSE`, said = says(named(name, file));
+      expect(said).toContain(`${file} at ${at} is not the ${name} license word for word and nothing else`);
+      expect(said).toContain(offer(file));
+      expect(says((p) => { p.repo.license = { file, expect: 'opyright' }; })).toBe('accepted');
+    }
+    expect(says(named('AGPL-3.0', 'LICENSE'))).toContain(`LICENSE at ${at} is the MIT license, so the license can't be shown as AGPL-3.0; ${offer('LICENSE')}`);
+    expect(says(named('MIT', 'COPYING'))).toContain('is the AGPL-3.0 license');
+    for (const name of ['MIT', 'AGPL-3.0']) expect(says(named(name, 'BOTH'))).toContain(`BOTH at ${at} is not the ${name} license`);
+    expect(says(named('Free', 'LICENSE'))).toContain('not one that can be checked');
+    expect(says(named('Free', 'LICENSE'))).toContain(offer('LICENSE'));
+    expect(says((p) => { p.repo.license = { file: 'letters.js', expect: 'words' }; })).toContain('not named as a license file');
+    expect(licenseOf(`${AGPL}\nThe software may not be sold.\n`)).toBe(null);
   });
 
   /** a copy of the repository, so what is planted in it stays there */
@@ -176,6 +251,25 @@ describe('short: the code on screen is the commit\'s', () => {
     fs.rmSync(ran);
     expect(says((p) => { p.repo.path = 'planted'; p.repo.commit = missing; delete p.repo.tag; delete p.repo.version; })).toContain('has no commit 1111111');
     expect(fs.existsSync(ran)).toBe(false);
+  });
+
+  it('says a file that a partial clone lacks is not downloaded, fetches nothing, and gives the command that gets it', () => {
+    git('config', 'uploadpack.allowFilter', 'true'); git('config', 'uploadpack.allowAnySHA1InWant', 'true');
+    for (const filter of ['blob:none', 'tree:0']) {
+      const name = `ann's ${filter.slice(0, 4)}`, to = path.join(dir, name);
+      execFileSync('git', ['clone', '-q', '--no-checkout', `--filter=${filter}`, `file://${repo}`, to]);
+      const has = (file: string): boolean => spawnSync('git', ['-C', to, 'cat-file', '-e', `${commit}:${file}`], { env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } }).status === 0;
+      const at = (p: ShortPlan): void => { p.repo.path = name; };
+      for (const file of ['LICENSE', 'letters.js']) {
+        const said = says(at);
+        expect(said).toContain(`${file} at commit ${commit.slice(0, 7)} isn't downloaded in `);
+        expect(has(file)).toBe(false);
+        execFileSync('sh', ['-c', said.split('\n')[1]!]);                      // the command it gives, as a person would paste it
+        expect(has(file)).toBe(true);
+      }
+      expect(says(at)).toBe('accepted');
+      if (filter === 'blob:none') expect(says((p) => { at(p); p.repo.license.file = 'LICENCE'; })).toContain('LICENCE is not a file at commit');
+    }
   });
 
   it('refuses a linked file or license, and code that would read in another order on screen', () => {
@@ -241,6 +335,15 @@ describe('short: the page, drawn', () => {
     const d = await drawn((p) => { delete p.repo.tag; delete p.repo.version; });
     expect(d.words.map((w) => w.s)).toContain('letters');
     expect(d.words.some((w) => w.s.endsWith(`@ ${commit.slice(0, 7)}`))).toBe(true);
+  });
+
+  it('shows the license by name, or says which file it is in, its first folders cut when the line is full', async () => {
+    const words = async (change: (p: ShortPlan) => void): Promise<string[]> => (await drawn(change)).words.map((w) => w.s);
+    expect(await words(() => {})).toContain('MIT license');
+    expect(await words((p) => { p.repo.license = { file: 'LICENSE', expect: 'MIT' }; })).toContain('license: see LICENSE');
+    const said = await words((p) => { p.repo.name = 'letters that spell words'; p.repo.license = { file: 'terms/kimi-k2/LICENSE', expect: 'Kimi' }; });
+    expect(said).toContain('license: see …/kimi-k2/LICENSE');
+    expect(said.some((w) => w.endsWith(' license'))).toBe(false);
   });
 });
 

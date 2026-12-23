@@ -16,23 +16,12 @@ import { prepareShort, shortPage, type ShortPlan } from '../src/short.js';
 
 let dir = '', commit = '', browser: Browser | null = null;
 const DOOR = ['def door(name):', '    return hall(name)'], HALL = ['def hall(name):', '    if not name:', '        raise ValueError(name)', '    return name.upper()'];
-const MIT = `The MIT License (MIT)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software.
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-`;
-const APACHE = `                                 Apache License
-                           Version 2.0, January 2004
-
-   3. Grant of Patent License. Subject to the terms and conditions of this License, each Contributor hereby grants to You
-`;
-
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-short-ran-'));
   const repo = path.join(dir, 'repo'), git = (...a: string[]): string => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' }).trim();
   fs.mkdirSync(repo); git('init', '-q');
   fs.writeFileSync(path.join(repo, 'door.py'), DOOR.join('\n') + '\n'); fs.writeFileSync(path.join(repo, 'hall.py'), HALL.join('\n') + '\n');
-  fs.writeFileSync(path.join(repo, 'LICENSE'), MIT); fs.writeFileSync(path.join(repo, 'APACHE'), APACHE);
+  fs.writeFileSync(path.join(repo, 'LICENSE'), 'The MIT License (MIT)\n');
   git('add', '.'); git('commit', '-q', '-m', 'one'); git('tag', 'v1.0.0'); commit = git('rev-parse', 'HEAD');
 });
 afterAll(async () => { await browser?.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -53,7 +42,7 @@ function plan(change: (p: ShortPlan, act: any, facts: typeof FACTS) => void = ()
   };
   const p: ShortPlan = {
     format: 'repo-tour-short@1',
-    repo: { name: 'doors', path: '../repo', commit, tag: 'v1.0.0', version: '1.0.0', license: { name: 'MIT', file: 'LICENSE', expect: 'The MIT License' } },
+    repo: { name: 'doors', path: '../repo', commit, tag: 'v1.0.0', version: '1.0.0', license: { file: 'LICENSE', expect: 'The MIT License' } },
     code: { file: 'door.py', ranges: [{ from: 2, to: 2, expect: [DOOR[1]!] }] }, facts: 'facts.json',
     beats: ['One line makes two calls.', 'Instead it was run.', 'First the door.', 'Then the hall.', 'And on.', 'And on.', 'That is the way down.', 'The end.'].map((say) => ({ say })),
     acts: [act, { kind: 'end', beats: [8, 8] }],
@@ -70,13 +59,6 @@ describe('short: a recorded run', () => {
     const no = says((_, act) => { act.stops[1].code.ranges[0].expect[3] = '    return name.lower()'; });
     expect(no).toContain('hall.py line 4');
     expect(no).toContain('return name.upper()');
-  });
-
-  it('shows the Apache license under either way of writing its name, and only for that license', () => {
-    const named = (name: string, file: string, expect: string): string => says((p) => { p.repo.license = { name, file, expect }; });
-    expect(named('Apache 2.0', 'APACHE', 'Apache License')).toBe('accepted');
-    expect(named('Apache-2.0', 'APACHE', 'Apache License')).toBe('accepted');
-    expect(named('Apache 2.0', 'LICENSE', 'The MIT License')).toContain('reads as MIT');
   });
 
   it('takes what ran from the facts only, and from the commit the plan pins', () => {
