@@ -39,7 +39,7 @@ export interface RunPage {
 }
 
 const RUN_CSS = `
-.runhead { padding:18px 16px 14px; border-bottom:1px solid var(--line); background:var(--bg); }
+.runhead { padding:18px 20px 14px; border-bottom:1px solid var(--line); background:var(--bg); }
 .runhead h1 { margin:0 0 10px; font-size:24px; line-height:1.25; font-weight:650; letter-spacing:-0.01em; overflow-wrap:anywhere; text-wrap:balance; }
 .runhead .cmd { display:inline-block; max-width:100%; box-sizing:border-box; padding:5px 10px; background:var(--chip); border-radius:6px;
   font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; overflow-wrap:anywhere; }
@@ -81,12 +81,17 @@ button.tag:hover { background:var(--accent-soft, var(--chip)); }
 @media (max-width:900px) {
   #stage { --stage-h:min(54vh, 460px); }
   #side { position:static; }
+  .layout .files { display:block; order:3; }
+  #guide .gnav { position:fixed; z-index:5; left:0; right:0; bottom:0; margin:0; padding:10px 16px calc(10px + env(safe-area-inset-bottom));
+    background:var(--bg); border-top:1px solid var(--line); }
+  #guide .gnav .btn { flex:1; min-height:44px; }
+  body { padding-bottom:72px; }
 }
 @media (max-width:600px) {
   .runhead { padding:14px 12px 12px; }
   .runhead h1 { font-size:20px; }
   .about { margin:0 12px 24px; }
-  .topbar .owner, .topbar .sep { display:none; }
+  .tplay:not(.on) .tcap { display:none; }
 }
 `;
 
@@ -102,6 +107,16 @@ const RUN_SCRIPT = `
     var e = document.createElement(tag);
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
+    return e;
+  }
+
+  /** A name as text that may break after a dot or an underscore, not inside a word. */
+  function name(tag, cls, text) {
+    var e = make(tag, cls);
+    text.split(/(?<=[._])(?=[^._])/).forEach(function (part, k) {
+      if (k) e.appendChild(document.createElement('wbr'));
+      e.appendChild(document.createTextNode(part));
+    });
     return e;
   }
 
@@ -148,7 +163,7 @@ const RUN_SCRIPT = `
       var td = $('L' + j.line) && $('L' + j.line).lastChild, key = j.line + ':' + j.stop;
       if (!td || tags[key]) return;
       tags[key] = true;
-      var b = make('button', 'tag', '\\u2192 ' + stops[j.stop].title);
+      var to = stops[j.stop].title, b = make('button', 'tag', '\\u2192 ' + (/__$/.test(to) ? to : to.split('.').pop()));
       b.type = 'button';
       b.setAttribute('aria-label', 'Go to stop ' + (j.stop + 1) + ', ' + stops[j.stop].title);
       b.addEventListener('click', function () { show(j.stop); });
@@ -233,7 +248,7 @@ const RUN_SCRIPT = `
   }
 
   stops.forEach(function (s, n) {
-    var b = make('button'), t = make('span', 't', s.title);
+    var b = make('button'), t = name('span', 't', s.title);
     b.type = 'button';
     b.style.paddingLeft = (12 + Math.min(s.indent, 9) * 12) + 'px';
     b.appendChild(t);

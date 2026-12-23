@@ -67,6 +67,24 @@ Ollama model ship as providers; adding another is one entry in `src/llm.ts`.
 ./repo-tour doctor         # node, git, parsers, providers
 ```
 
+## A tour of what ran
+
+```bash
+./repo-tour run ~/code/requests --ask "Where does requests.get go before it touches the network?" -- python get.py
+```
+
+This runs your command, records which functions of the repository it called, and writes one page
+that walks through them in the order they ran. Lines that ran are bright and the rest are dim.
+Each stop says which line called it, how deep it is, and what it was given and returned. A stop
+can only be a call that was recorded. At most 14 are shown, and the page says how many it left out.
+
+- Python programs only, 3.9 or later. The recorder uses the standard library and adds nothing to
+  the repository.
+- Values are shown for plain built-in types only, cut short, and hidden when the name looks like a
+  secret. `--no-values` leaves them all out. Look the page over before you share it.
+- It follows one process. It does not follow C code, the inside of other packages, or other
+  programs the command starts.
+
 ## Also
 
 - Everything runs on your machine. The server binds loopback only, because it serves the
