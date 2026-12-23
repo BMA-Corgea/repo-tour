@@ -640,11 +640,16 @@ export interface RecordRun {
  * the terminal reaches repo-tour alone for the same reason, and is passed on the same way.
  */
 export function runClip(prep: PreparedClip, o: { fps: number; width: number; recorder: string }): Promise<RecordRun> {
+  return runRecorder(o.recorder, recorderArgs(prep, o.fps, o.width), prep.out);
+}
+
+/** clip.mjs with these arguments, its clip going to `out`: the clip command's run, and the short's (T-114). */
+export function runRecorder(recorder: string, args: string[], out: string): Promise<RecordRun> {
   const t0 = Date.now();
   const pw = ownPlaywright();
   return new Promise((resolve) => {
     let stdout = '', stderr = '', error: Error | null = null, stopped: NodeJS.Signals | null = null, done = false;
-    const child = spawn(process.execPath, [o.recorder, ...recorderArgs(prep, o.fps, o.width)], {
+    const child = spawn(process.execPath, [recorder, ...args], {
       detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(pw ? { PW_DIR: pw } : {}) },
     });
     const pass = (signal: NodeJS.Signals): void => {
@@ -660,7 +665,7 @@ export function runClip(prep: PreparedClip, o: { fps: number; width: number; rec
       for (const sig of STOPPING) process.off(sig, pass);
       const said = `${stdout}\n${stderr}${error ? `\n${error.message}` : ''}`
         .split('\n').map((l) => l.trimEnd()).filter(Boolean).map(inert);
-      resolve({ code, said, seconds: (Date.now() - t0) / 1000, recorded: code === 0 ? readRecorded(prep.out) : null, stopped });
+      resolve({ code, said, seconds: (Date.now() - t0) / 1000, recorded: code === 0 ? readRecorded(out) : null, stopped });
     };
     child.on('error', (e) => { error = e; if (!child.pid) finish(null); });
     child.on('close', (code) => finish(code));

@@ -131,7 +131,7 @@ const COMMANDS: Array<[string[], string]> = [
 ];
 
 /** The full usage names every command; a command's own usage names only its own. */
-const OTHERS = ['digest', 'tour', 'plan', 'inspect', 'serve', 'providers', 'list', 'open', 'clip', 'library', 'pr'];
+const OTHERS = ['digest', 'tour', 'plan', 'inspect', 'serve', 'providers', 'list', 'open', 'clip', 'short', 'library', 'pr'];
 
 describe('a command with --help or -h prints its usage and does nothing else', () => {
   for (const [cmd, first] of COMMANDS) {
