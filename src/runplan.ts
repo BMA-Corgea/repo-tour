@@ -4,7 +4,7 @@
  * A plan is a list of call numbers. Everything a stop shows is looked up in the recording by that number, so a stop
  * that did not run cannot be written: `checkPlan` refuses a number the recording does not hold.
  */
-import { isFunction, isShort, sourceLines, type Outside, type Recording, type RunCall, type RunFunc, type Touch } from './runrecord.js';
+import { isFunction, isShort, MAX_OUTS, sourceLines, type Outside, type Recording, type RunCall, type RunFunc, type Touch } from './runrecord.js';
 
 export const MAX_STOPS = 14;
 
@@ -47,6 +47,8 @@ export interface RunStop {
   touches: Touch[];
   /** functions of other packages it called itself */
   outs: Outside[];
+  /** it made more such calls than the recorder keeps for one call */
+  moreOuts: boolean;
   thread: number;
   /** the model's own sentence, which `text` starts with: its backticks mark code. Empty without one. */
   lead: string;
@@ -310,7 +312,7 @@ export function describeCalls(rec: Recording, ids: number[], words?: Map<number,
     return {
       call: id, title, id: `${file.path}::${f.qual}`, file: file.path,
       from: f.firstLine, def: f.defLine, to: f.endLine, parent: c.parent, lit: c.lines, codeLines: code.size, depth: c.depth, caller, via: c.via, lazy, path: above,
-      values: c.values ?? [], outcome, times: n, atLeast, part: c.part, touches: c.touches, outs: c.outs.filter((o) => !o.standard), thread: c.thread, doc, lead: words?.get(id) ?? '', text: said.join(' '),
+      values: c.values ?? [], outcome, times: n, atLeast, part: c.part, touches: c.touches, outs: c.outs.filter((o) => !o.standard), moreOuts: c.outs.length >= MAX_OUTS, thread: c.thread, doc, lead: words?.get(id) ?? '', text: said.join(' '),
     };
   });
 }
@@ -319,16 +321,21 @@ export interface RunCounts {
   /** some of the run was not seen, so there were at least this many */
   atLeast: boolean;
   calls: number; functions: number; stops: number; left: number; importing: number;
+  /** calls of lambdas and loose generator expressions: they have no name to stop at, so they are counted apart */
+  unnamed: number;
+  /** the calls of functions that are kept in full, when the recorder's limit left the rest only counted */
+  kept: number;
 }
 
 /** What ran, and how much of it the tour leaves out. */
 export function countRun(rec: Recording, plan: RunPlan): RunCounts {
   const all = rec.calls.filter((c) => isFunction(fn(rec, c).kind));
-  let calls = all.length;
-  if (rec.over) calls = rec.funcs.reduce((n, f) => n + (f && isFunction(f.kind) ? f.total ?? 0 : 0), 0);
+  const totalOf = (is: (k: RunFunc['kind']) => boolean): number => rec.over
+    ? rec.funcs.reduce((n, f) => n + (f && is(f.kind) ? f.total ?? 0 : 0), 0) : rec.calls.filter((c) => is(fn(rec, c).kind)).length;
+  const calls = totalOf(isFunction);
   return {
     atLeast: isShort(rec), calls,
     functions: rec.over ? rec.funcs.filter((f) => f && isFunction(f.kind) && f.total).length : new Set(all.map((c) => c.func)).size, stops: plan.calls.length,
-    left: calls - plan.calls.length, importing: all.filter((c) => c.importing).length,
+    left: calls - plan.calls.length, unnamed: totalOf((k) => k === 'l'), kept: all.length, importing: all.filter((c) => c.importing).length,
   };
 }

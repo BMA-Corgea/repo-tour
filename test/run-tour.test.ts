@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { parseRun, runTour, RunUsage, type RunTour, type RunTourOptions } from '../src/runcmd.js';
 import { buildStops, MAX_STOPS, planRun, PlanRefused, outsideName } from '../src/runplan.js';
 import { readRun, recordRun, type Recording } from '../src/runrecord.js';
-import { scrubText, shownCommand } from '../src/scrub.js';
+import { scrubText, shownCommand, startOfCommand } from '../src/scrub.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -213,7 +213,7 @@ describe('values are shown safely', () => {
       expect(s.end).not.toMatch(/500|Price|no route/);
       expect(s.text).not.toMatch(/500|no route/);
     }
-    expect(r.html).toContain('Values are turned off');
+    expect(r.html).toContain('No argument, return value or error message is on this page');
   }, 30_000);
 
   it('hides secrets in the command it shows, and shortens its paths', () => {
@@ -231,6 +231,18 @@ describe('values are shown safely', () => {
       ['a.py', 'bob:hunter2@sha1.example.com'], ['a.py', 'password for bob is hunter2'], ['a.py', 'password (bob): hunter2'],
     ]) expect(shownCommand(['python', ...args], repo)).not.toContain('hunter2');
     expect(shownCommand(['python', 'a.py', '--user', 'bob', 'plain'], repo)).toBe('python a.py --user bob plain');
+  });
+
+  it('shows a command only up to its script or module, and counts the rest', () => {
+    const start = (...c: string[]): string => { const s = startOfCommand(c, repo, '/home/someone'); return `${s.text} +${s.hidden}`; };
+    expect(start('/usr/bin/python3', `${repo}/app.py`, 'hunter2', '-phunter2')).toBe('python3 app.py +2');
+    expect(start('python', '-X', 'utf8', '-m', 'pytest', '-k', 'hunter2')).toBe('python -X utf8 -m pytest +2');
+    expect(start('python', '/home/someone/x.py')).toBe('python ~/x.py +0');
+    for (const c of [['python', '-c', 'login("hunter2")'], ['env', 'GH_PAT=hunter2', 'python', 'app.py', 'hunter2'], ['uv', 'run', 'python', 'app.py', 'hunter2'],
+      ['python', '-', 'hunter2'], ['pytest', '-k', 'hunter2'], ['python', '-W', 'ignore', 'app.py', '--token', 'hunter2'], ['python', '-chunter2'], ['tool', 'hunter2']]) {
+      const s = startOfCommand(c, repo);
+      expect([c, s.text.includes('hunter2'), s.hidden > 0]).toEqual([c, false, true]);
+    }
   });
 
   it('writes recorded text into the page inert', () => {
@@ -264,7 +276,7 @@ describe('it does not change the run', () => {
   it('keeps the first calls of a very long run and counts the rest', async () => {
     const r = await tourOf({ command: [PY, 'app.py'], maxCalls: 40 });
     expect(r.code).toBe(7);
-    expect(r.html).toMatch(/later calls were only counted/);
+    expect(r.html).toMatch(/The other [\d,]+ were only counted/);
     expect(r.html).toMatch(/calls to \d+ functions ran/);
   }, 30_000);
 });
@@ -319,7 +331,9 @@ describe('when there is nothing to tour it says why', () => {
     expect(() => parseRun(['.', '--ask', 'q'])).toThrow(RunUsage);
     expect(() => parseRun(['.', '--no-value', '--', 'x'])).toThrow('there is no option --no-value');
     expect(() => parseRun(['a', 'b', '--', 'x'])).toThrow('one repository at a time');
-    expect(parseRun(['r', '--ask', 'why?', '--', 'python', '--ask', '--help'])).toEqual({ repo: 'r', ask: 'why?', view: null, values: true, interpret: true, provider: null, model: null, command: ['python', '--ask', '--help'] });
+    expect(parseRun(['r', '--ask', 'why?', '--', 'python', '--ask', '--help'])).toEqual({ repo: 'r', ask: 'why?', view: null, values: false, interpret: true, provider: null, model: null, command: ['python', '--ask', '--help'] });
+    const values = (...a: string[]): boolean => parseRun(['r', ...a, '--', 'python', '--values']).values;
+    expect([values(), values('--values'), values('--no-values'), values('--values', '--no-values'), values('--no-values', '--values')]).toEqual([false, true, false, false, false]);
   });
 });
 
