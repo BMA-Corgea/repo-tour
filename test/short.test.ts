@@ -43,6 +43,7 @@ beforeAll(() => {
   fs.writeFileSync(path.join(repo, 'letters.js'), FILE);
   fs.writeFileSync(path.join(repo, 'LICENSE'), MIT);
   fs.writeFileSync(path.join(repo, 'COPYING'), GPL);
+  fs.writeFileSync(path.join(repo, 'BOTH'), `${GPL}\n${MIT}`);
   fs.writeFileSync(path.join(repo, 'turned.js'), `let safe = 1 // ${String.fromCharCode(0x202e)}2 = efas\n`);
   fs.symlinkSync('letters.js', path.join(repo, 'linked.js'));
   fs.symlinkSync('LICENSE', path.join(repo, 'The MIT License'));
@@ -132,6 +133,7 @@ describe('short: the code on screen is the commit\'s', () => {
   it('shows a license by its name only when the file is that license, and no name it cannot check', () => {
     expect(says((p) => { p.repo.license.name = 'GPL-3.0'; })).toContain('LICENSE at ' + commit.slice(0, 7) + ' reads as MIT');
     expect(says((p) => { p.repo.license = { name: 'MIT', file: 'COPYING', expect: 'Version' }; })).toContain('reads as GPL-3.0');
+    expect(says((p) => { p.repo.license.file = 'BOTH'; })).toContain('reads as MIT and GPL-3.0');
     expect(says((p) => { p.repo.license.name = 'Free'; })).toContain('not one that can be checked');
     expect(says((p) => { p.repo.license = { name: 'GPL-3.0', file: 'COPYING', expect: 'Version 3' }; })).toBe('accepted');
     const bsd = 'Redistribution and use in source and binary forms, with or without\nmodification, are permitted. Redistributions in binary form must reproduce the notice.';
