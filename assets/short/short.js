@@ -97,10 +97,13 @@
 
   // ---------------------------------------------------------------- always on: what this is, and how far in
   const lineList = D.code.map((r) => (r.length > 1 ? `${r[0].n}-${r[r.length - 1].n}` : r[0].n)).join(', ');
+  // a path too long for the line loses its first folders, and says so
+  const room = Math.floor((W - 40) / 8.4) - `:${lineList} @ 1234567`.length;
+  let place = D.file; while (place.length > room && /[/]/.test(place.replace(/^…[/]/, ''))) place = `…/${place.replace(/^…[/]/, '').replace(/^[^/]*[/]/, '')}`;
   function credit(t) {
     const w = say(`${D.name} ${D.version}`, 20, 86, { px: 17, fill: C.text });
     say(`${D.license} license`, 20 + w + 12, 86, { px: 15, fill: C.soft, small: true });
-    say(`${D.file}:${lineList} @ ${D.commit.slice(0, 7)}`, 20, 107, { px: 14, fam: MONO, fill: C.soft, small: true });
+    say(`${place}:${lineList} @ ${D.commit.slice(0, 7)}`, 20, 107, { px: 14, fam: MONO, fill: C.soft, small: true });
     box(20, 116, W - 40, 3, 1.5, { fill: C.line }); box(20, 116, (W - 40) * clamp(t / DUR), 3, 1.5, { fill: C.gold });
   }
 
@@ -449,7 +452,7 @@
           box(L, 248, WIDE + 60, 84, 12, { stroke: C.line, fill: C.card, a: a5 }); box(L, 248, Math.max(5, w) * g1, 84, 3, { fill: C.gold, a: a5 });
           say(ms(act.wait.sliced), L + 26, 306, { px: 48, fam: BIG, fill: C.gold, a: a5 * g1 });
           box(L, 390, WIDE + 60, 84, 12, { stroke: C.line, fill: C.card, a: a5 }); box(L, 390, (WIDE + 60) * g2, 84, 12, { fill: C.rose, a: a5 });
-          say(ms(act.wait.one), L + 26, 448, { px: 48, fam: BIG, fill: g2 > 0.55 ? C.ink : C.rose, a: a5 * ramp(t, t2 + 0.1, 0.3) });
+          say(ms(act.wait.one), L + 26, 448, { px: 48, fam: BIG, fill: C.ink, a: a5 * clamp((g2 - 0.5) * 8) });
           click(L + 380, 526 - 24 * Math.abs(Math.sin((t - B[4]) * 3)), t < t1 ? a5 : a5 * 0.9, ((t - B[4]) * 0.95) % 1);
           say(act.waitNote, L, 560, { px: 17, fill: C.soft, a: a5 });
         }
