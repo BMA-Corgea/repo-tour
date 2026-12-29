@@ -156,8 +156,9 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
   programs the command starts.
 - Python hides from a recorder what runs while the recorder itself is at work. So a signal handler
   or a `__del__` can go unseen, and the error text of a Ctrl-C can name the recorder's own file.
-- On Python 3.9 to 3.11, a program that stores the answer to `sys.gettrace()` still sees the recorder; the page
-  names it.
+- On Python 3.9 to 3.11, a program that does more with `sys.gettrace()` than test it on the spot, with `if` or `is None`,
+  still sees the recorder, as `bool(sys.gettrace())` does; the page names it. On 3.12 and later the recorder holds one of
+  Python's six places for monitoring tools, so a program that insists on that same place gets an error.
 - In Python 3.9 and 3.10, threads that change one shared local variable can lose changes while any
   tool traces them, so a total they share may differ from a plain run.
 - Recording takes a little of Python's stack, so runaway recursion hits the limit about one call sooner.
