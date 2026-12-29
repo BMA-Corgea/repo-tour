@@ -336,6 +336,20 @@ describe('a recording that is not whole says so', () => {
       const t = await tour(py, 'asks_and_keeps.py', [], undefined, { ...ENV, PYTHONPATH: lib });
       expect([v, t.code, t.stops.map((s) => s.title)]).toEqual([v, 0, ['main', 'kept', 'Keeper.__init__', 'after']]);
       expect([v, t.html.includes('The program asked Python whether a debugger was on')]).toEqual([v, true]);
+      // however it is asked, the answer is the same
+      const each = await tour(py, 'asks.py', [], undefined, { ...ENV, PYTHONPATH: lib });
+      expect([v, each.stdout, each.html.includes('The program asked Python whether a debugger was on')]).toEqual([v, 'False True yes\n', true]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: with its usual place among the monitoring tools taken, it takes another', async () => {
+    const lib = path.join(dir, 'fourth');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.writeFileSync(path.join(lib, 'sitecustomize.py'), 'import sys\nsys.monitoring.use_tool_id(4, "held")\n');
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'traced.py', [], undefined, { ...ENV, PYTHONPATH: lib });   // its own tracer would stop the older way
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'quiet', 'one', 'two', 'three']]);
+      expect([v, t.html.includes('Calls made in between are missing')]).toEqual([v, false]);
     }));
   }, 60_000);
 
@@ -380,6 +394,39 @@ describe('a recording that is not whole says so', () => {
       const short = t.stops.filter((s) => !/All \d+ of its|Both of its|At least \d/.test(s.text) && !(s.title === 'pick' && s.lit.length >= 2));
       expect([v, short.map((s) => [s.title, s.text])]).toEqual([v, []]);
       expect([v, t.html.includes('Later calls may be missing, and so may lines of the calls that had begun')]).toEqual([v, true]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: its place taken before a function ran, it says so and not that none ran', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'takes_first.py');
+      expect([v, t.code, t.stdout, t.stderr, t.page, t.say.length]).toEqual([v, 0, 'worked\n', '', null, 1]);
+      expect(t.say[0]).toMatch(/^No tour: something else took the recorder's place among Python's monitoring tools, and no function in \S+ was recorded before that\.$/);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: the place is given back in a forked child, and at the end', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, 'places.py'), plain(py, 'places.py')]);
+      expect([v, ...alone]).toEqual([v, 0, 'in a child: 0 held\nat the end: 0 held\n', '']);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: a call that begins where another ended without a word is not taken for it', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const [past, thrown] = await Promise.all([tour(py, 'reused.py', ['past the limit'], 3), tour(py, 'reused.py', ['thrown into'])]);
+      expect([v, past.stdout, lines('reused.py', past.by('pick'))]).toEqual([v, 'first\nsecond\n', ['if first:', 'yield "first"']]);
+      expect([v, thrown.by('wait').endName]).toEqual([v, 'Ended']);   // not the error thrown into the second one, which never began
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: a call that ends at the edge of the stack is seen to end', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const rows = (await recorded(py, 'brink.py')).trim().split('\n').map((r) => JSON.parse(r) as unknown[]);
+      const began = rows.filter((r) => r[0] === 'c').map((r) => r[1]);
+      const ended = new Set(rows.filter((r) => r[0] === 'e' && (r[2] === 'r' || r[2] === 'x')).map((r) => r[1]));
+      expect([v, began.length > 10_000, began.filter((id) => !ended.has(id))]).toEqual([v, true, []]);
     }));
   }, 60_000);
 
