@@ -383,6 +383,14 @@ describe('a recording that is not whole says so', () => {
     }));
   }, 60_000);
 
+  it('a tool that counts the files it sees run is not shown the recorder', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, 'counted.py'), plain(py, 'counted.py')]);
+      expect([v, ...alone]).toEqual([v, 0, "True ['counted.py']\n", '']);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
+    }));
+  }, 60_000);
+
   it.each([['SIGTERM', 143], ['SIGHUP', 129]] as const)('%s sent to repo-tour reaches the program, and the page is still written', async (signal, code) => {
     const view = path.join(dir, `sig-${signal}.html`);
     const c = spawn(process.execPath, ['--import', path.join(ROOT, 'node_modules/tsx/dist/loader.mjs'), path.join(ROOT, 'src/cli.ts'), 'run', path.join(dir, 'edge'), '--no-interpret', '--view', view, '--', PY, path.join(dir, 'edge', 'waits_long.py')], { cwd: dir, env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });

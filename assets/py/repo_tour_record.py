@@ -1214,12 +1214,20 @@ def _hand_over():
             sys.modules["sitecustomize"] = me
 
 
+def _of_no_file(code):
+    """The same code, under a name no file has: coverage counts every file it sees run, and would count this one."""
+    inner = tuple([_of_no_file(c) if type(c) is type(code) else c for c in code.co_consts])
+    return code.replace(co_filename="<repo-tour>", co_consts=inner)
+
+
 if __name__ == "sitecustomize":
     _before = frozenset(sys.modules)
     try:
+        _start.__code__ = _of_no_file(_start.__code__)
         _go = _start()
     except Exception:  # the recorder failed: the program still runs, and its recording is missing
         _go = None
+    del __file__  # an older coverage goes by this name first
     # What it loaded is its own. A built-in module stays: there is only one, and no file can stand in for it.
     for _name in [n for n in sys.modules if n not in _before]:
         if _name not in sys.builtin_module_names and not _name.startswith("encodings"):
