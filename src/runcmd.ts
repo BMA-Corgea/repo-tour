@@ -91,6 +91,15 @@ function pageFile(o: RunTourOptions, root: string, at: Date): string {
   }
 }
 
+/** Who was told that something traces the program: on the page, and in the terminal. */
+export function askedLine(who: string[]): string | null {
+  if (!who.length) return null;
+  const names = who.map((w) => (w === '__main__' ? 'The program' : /^[\p{L}\p{N}_.]{1,120}$/u.test(w) ? w : 'A module')).sort((a, b) => Number(b === 'The program') - Number(a === 'The program'));
+  const said = names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names;
+  const list = said.length === 1 ? said[0]! : `${said.slice(0, -1).join(', ')} and ${said.at(-1)!}`;
+  return `${list} asked Python whether a debugger was on, and the recorder looks like one. This run may differ from a plain one.`;
+}
+
 /** What the recording lacks, said plainly on the page. */
 export function notesOf(rec: Recording, values: boolean, { importing, calls, kept }: Pick<RunCounts, 'importing' | 'calls' | 'kept'>): string[] {
   const n = (x: number, one: string, many: string): string => (x === 1 ? one : many.replace('%', x.toLocaleString('en-US')));
@@ -107,6 +116,8 @@ export function notesOf(rec: Recording, values: boolean, { importing, calls, kep
   if (rec.over && calls > kept) out.push(`The recording keeps the first ${kept.toLocaleString('en-US')} of those ${calls.toLocaleString('en-US')} calls. ${n(calls - kept, 'The other one was', 'The other % were')} only counted.`);
   if (rec.dropped) out.push("The program reached Python's recursion limit, and this Python stops all tracing there. Later calls are missing.");
   else if (rec.deep) out.push("The program reached Python's recursion limit, so some of its deepest calls may be missing.");
+  const asked = askedLine(rec.asked);
+  if (asked) out.push(asked);
   if (rec.stopped) out.push(`The recording stopped before the program did: ${rec.monitored ? 'something else took the recorder\'s place among Python\'s monitoring tools' : 'something else took over Python\'s tracing, such as a debugger, a coverage tool or an interrupt'}. Later calls ${rec.monitored ? 'may be' : 'are'} missing.`);
   if (rec.gap) out.push('Something else took over Python\'s tracing for a while and gave it back, such as a debugger or a test. Calls made in between are missing.');
   if (!rec.complete) out.push(`The program ended without a word to the recorder (os._exit, a signal, another program in its place, or no way left to write a file), so its last calls may be missing.${rec.capped ? ` The recording keeps the first ${kept.toLocaleString('en-US')} calls, and the later ones could not be counted.` : ''}`);
@@ -165,13 +176,17 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
   try {
     if (!out.started) return done(null, [`could not start ${programOf(o.command)}: ${out.code === 127 ? 'no such program' : out.error ?? 'it cannot be run'}`]);
     const got = await readRun(out.dir);
-    if ('none' in got) return done(null, whyNone(got.none, got.rec, root));
+    const noTour = (none: 'no-python' | 'old-python' | 'no-calls', rec: Recording | undefined): string[] => {
+      const asked = askedLine(rec?.asked ?? []);
+      return [...whyNone(none, rec, root), ...(asked ? [asked] : [])];
+    };
+    if ('none' in got) return done(null, noTour(got.none, got.rec));
     const rec = got.rec;
     const { text: command, hidden } = o.values ? { text: shownCommand(o.command, root), hidden: 0 } : startOfCommand(o.command);
     const question = o.ask ?? `What does ${command.length > 80 ? `${command.slice(0, 80)}\u2026` : command} run?`;
     let plan;
     try { plan = planRun(rec, question); } catch (err) {
-      if (err instanceof PlanRefused) return done(null, whyNone('no-calls', rec, root));
+      if (err instanceof PlanRefused) return done(null, noTour('no-calls', rec));
       throw err;
     }
     const by = o.ask !== null && o.choose ? o.choose : null;
@@ -221,7 +236,8 @@ export async function runTour(o: RunTourOptions): Promise<RunTour> {
     }
     const left = counts.left === 0 ? '' : `; ${counts.left.toLocaleString('en-US')} of ${counts.atLeast ? 'at least ' : ''}${counts.calls.toLocaleString('en-US')} calls left out`;
     const unnamed = counts.unnamed === 0 ? '' : `; ${counts.unnamed.toLocaleString('en-US')} ${counts.unnamed === 1 ? 'call' : 'calls'} of lambdas or generator expressions not shown`;
-    return done(page, [...heard, `${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}, each a call that ran${left}${unnamed}.`, page]);
+    const asked = askedLine(rec.asked);
+    return done(page, [...heard, ...(asked ? [asked] : []), `${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}, each a call that ran${left}${unnamed}.`, page]);
   } finally {
     fs.rmSync(out.dir, { recursive: true, force: true });
   }

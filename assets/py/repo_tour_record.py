@@ -8,7 +8,9 @@ Python 3.9 or later, and writes to its own folder only.
 Python tells it what runs in one of two ways, and both feed the same writer:
   - sys.monitoring, on 3.12 and later. sys.gettrace() stays None, because there is no trace function, and a debugger or a
     tracer of the program's own works beside it;
-  - a trace function (sys.settrace), before 3.12, or when all the places sys.monitoring has for tools are taken.
+  - a trace function (sys.settrace), before 3.12, or when all the places sys.monitoring has for tools are taken. Then
+    sys.gettrace is a function of this file's. On 3.9 to 3.11 it says None to a program that uses the answer on the spot,
+    to see whether a debugger is on. One that keeps the answer may put it back later, so it gets the truth.
 
 What it writes, one JSON list per line, to run-<pid>.jsonl:
   ["h", version, python, pid]                            the start
@@ -27,6 +29,7 @@ What it writes, one JSON list per line, to run-<pid>.jsonl:
       a call ended. how: r returned, x raised, o still open when the recording ended, u it ended at Python's recursion
       limit, where there was no room to look. outs: the functions outside the repository it called itself, as [line,
       module, function, is it the standard library]. in part: tracing was off for a while as it ran, so lines may be missing.
+  ["a", module]                                          a module asked sys.gettrace(), kept the answer, and got the truth
   ["v", call]                                            it was no call: a generator thrown away before it was started
   ["l"]                                                  the limit on calls was reached: later ones are only counted
   ["n", func, count]                                     how often a function ran in all, when that limit was reached
@@ -678,14 +681,16 @@ def _start():
         if call is not None and (call.outs is None or len(call.outs) < MAX_OUTS):
             left(call, back.f_lineno, frame, code)
 
+    def in_stdlib(path):
+        return path.startswith(STDLIB) and "site-packages" not in path and "dist-packages" not in path
+
     def left(call, line, frame, code):
         """A call went straight from the repository's code into someone else's."""
         module, name = _get(frame.f_globals, "__name__"), code.co_filename
         if type(module) is not str or name[:1] == "<" or code.co_name[:1] == "<" or code.co_name == "__del__":
             return
         if name not in standard:
-            path = path_of(name)
-            standard[name] = path.startswith(STDLIB) and "site-packages" not in path and "dist-packages" not in path
+            standard[name] = in_stdlib(path_of(name))
         if call.outs is None:
             call.outs = set()
         call.outs.add((line, module, code.co_name, standard[name]))
@@ -745,6 +750,8 @@ def _start():
         if not state["on"]:
             return None
         if file is None:
+            if name == OURS:  # `gettrace`, below
+                return None
             went_out(frame, code)
             if code.co_name == "<module>" and _get(frame.f_globals, "__name__") == "threading":
                 frame.f_trace_lines = False
@@ -1024,6 +1031,8 @@ def _start():
         if hooks is None:
             _settrace(None)
             threads_too(None)
+            if sys.gettrace is gettrace:
+                sys.gettrace = _gettrace
         if state["over"]:
             notes.append("over:%d" % state["over"])
             buf.extend([["n", f.id, f.count] for f in funcs.values()])
@@ -1074,11 +1083,50 @@ def _start():
         _settrace(on_call)
         return on_call(frame, event, arg)
 
+    OURS = _start.__code__.co_filename
+    PEEKS = sys.version_info < (3, 12)  # the instructions below are read as 3.9 to 3.11 have them
+    LOOKS = frozenset(opmap[n] for n in (
+        "POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE", "UNARY_NOT",  # 3.9 and 3.10; 3.11 says which way it jumps
+        "POP_JUMP_FORWARD_IF_FALSE", "POP_JUMP_FORWARD_IF_TRUE", "POP_JUMP_FORWARD_IF_NONE", "POP_JUMP_FORWARD_IF_NOT_NONE",
+        "POP_JUMP_BACKWARD_IF_FALSE", "POP_JUMP_BACKWARD_IF_TRUE", "POP_JUMP_BACKWARD_IF_NONE", "POP_JUMP_BACKWARD_IF_NOT_NONE",
+    ) if n in opmap)
+    CONST, IS, FAR = opmap["LOAD_CONST"], opmap["IS_OP"], opmap["EXTENDED_ARG"]
+    asked = set()
+
+    def only_looks(code, at):
+        """Whether the answer to the call at this instruction is used up at once, by `is None` or as a yes or no."""
+        does, more = code.co_code, 0
+        at += 2
+        while at + 1 < len(does):
+            op, arg = does[at], more | does[at + 1]
+            at += 2
+            if op == FAR:
+                more = arg << 8
+            elif op != 0:  # 3.11 leaves room after a call: CACHE
+                return op in LOOKS or (op == CONST and code.co_consts[arg] is None and does[at:at + 1] == IS_BYTE)
+        return False
+    IS_BYTE = bytes((IS,))
+
+    def gettrace():
+        hook = _gettrace()
+        if hook is on_call and state["on"] and _getpid() == pid:
+            frame = next(here_is.looks, None) or anew()
+            code = frame.f_code
+            if PEEKS and only_looks(code, frame.f_lasti):
+                return None
+            module = _get(frame.f_globals, "__name__")
+            if type(module) is str and module not in asked and len(asked) < 50 and not in_stdlib(path_of(code.co_filename)):
+                asked.add(module)
+                buf.append(["a", module])
+        return hook
+    gettrace.__module__, gettrace.__qualname__, gettrace.__doc__ = "sys", "gettrace", _gettrace.__doc__
+
     def go():
         sys.addaudithook(on_audit)
         if watch():
             buf.append(["w"])
             return
+        sys.gettrace = gettrace
         threads_too(on_call)
         _settrace(first_call)
     return go

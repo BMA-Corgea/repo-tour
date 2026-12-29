@@ -301,11 +301,41 @@ describe('a recording that is not whole says so', () => {
     }));
   }, 60_000);
 
-  it.skipIf(!WATCHED.length)('3.12 and later: a program that asks whether something traces it gets its own answer', async () => {
+  it.each([['asks.py', ['main', 'asks']], ['asks_all_ways.py', ['main', 'jumps', 'far']]])('a program that asks whether something traces it, and uses the answer on the spot, is told what a plain run is: %s', async (script, stops) => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, script), plain(py, script)]);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, stops]);
+      expect([v, `${t.html} ${t.say.join(' ')}`.includes('asked Python whether')]).toEqual([v, false]);
+    }));
+  }, 60_000);
+
+  it('a program that keeps the answer is told the truth before 3.12, its recording goes on, and the page and the terminal name who asked', async () => {
+    const lib = path.join(dir, 'asker');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.writeFileSync(path.join(lib, 'keeper.py'), 'import sys\n\n\ndef keep():\n    held = sys.gettrace()\n    return held\n');
+    fs.writeFileSync(path.join(dir, 'edge', 'keeps_too.py'), 'import doctest\nimport keeper\n\n\ndef main():\n    keeper.keep()\n    doctest.run_docstring_examples(main, {})\n    return after()\n\n\ndef after():\n    return 1\n\n\nmain()\n');
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const says = 'asked Python whether a debugger was on, and the recorder looks like one. This run may differ from a plain one.';
+      const t = await tour(py, 'asks_and_keeps.py');
+      expect([v, t.stdout]).toEqual([v, watched(v) ? 'not traced after\n' : 'traced after\n']);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'kept', 'Keeper.__init__', 'after']]);
+      expect([v, t.html.includes(`The program ${says}`), t.say.includes(`The program ${says}`)]).toEqual([v, !watched(v), !watched(v)]);
+      const other = await tour(py, 'keeps_too.py', [], undefined, { ...ENV, PYTHONPATH: lib });
+      expect([v, other.stops.map((s) => s.title)]).toEqual([v, ['main', 'after']]);
+      // a library is named, and the standard library, which keeps the answer too, is not
+      expect([v, other.html.includes(`keeper ${says}`), other.say.filter((l) => l.includes('asked Python'))]).toEqual([v, !watched(v), watched(v) ? [] : [`keeper ${says}`]]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: with no place left among the monitoring tools, the older way records, and says who asked', async () => {
+    const lib = path.join(dir, 'full');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.writeFileSync(path.join(lib, 'sitecustomize.py'), 'import sys\nfor n in range(6):\n    sys.monitoring.use_tool_id(n, "held")\n');
     await Promise.all(WATCHED.map(async ([v, py]) => {
-      const t = await tour(py, 'asks.py');
-      expect([v, t.stdout]).toEqual([v, 'True False no\n']);
-      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'asks']]);
+      const t = await tour(py, 'asks_and_keeps.py', [], undefined, { ...ENV, PYTHONPATH: lib });
+      expect([v, t.code, t.stops.map((s) => s.title)]).toEqual([v, 0, ['main', 'kept', 'Keeper.__init__', 'after']]);
+      expect([v, t.html.includes('The program asked Python whether a debugger was on')]).toEqual([v, true]);
     }));
   }, 60_000);
 

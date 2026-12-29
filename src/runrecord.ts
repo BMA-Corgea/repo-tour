@@ -70,6 +70,8 @@ export interface Recording {
   loose: boolean;
   /** Python's `sys.monitoring` told the recorder what ran, not a trace function: a debugger or a tracer hides nothing from it */
   monitored: boolean;
+  /** modules that asked Python whether something traces them, kept the answer, and were told of the recorder */
+  asked: string[];
   /** the run set a signal handler, a `__del__` or a weak reference's callback: Python runs one that comes while the recorder works without a trace */
   unseen: boolean;
   /** other Python processes of the same command that ran the repository's code */
@@ -185,7 +187,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
   const byId = new Map<number, RunCall>();
   const rec: Recording = {
     python: '', files, funcs, calls, complete: false, over: 0, threads: 1, forks: 0, stopped: false, deep: 0, gap: false, dropped: false, capped: false,
-    loose: false, monitored: false, unseen: false, modules: new Map(), others: 0,
+    loose: false, monitored: false, asked: [], unseen: false, modules: new Map(), others: 0,
   };
   const early = new Map<number, Touch[]>();
   const never = new Set<number>();
@@ -250,6 +252,9 @@ export async function readRecording(file: string): Promise<Recording | null> {
       });
     } else if (r[0] === 'v') {
       never.add(id);
+    } else if (r[0] === 'a') {
+      const who = str(r[1]);
+      if (who) rec.asked.push(who);
     } else if (r[0] === 'l') {
       rec.capped = true;
     } else if (r[0] === 'n') {
