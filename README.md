@@ -111,19 +111,6 @@ EOF
 
 The folder after `run` is the code to tour. The command after `--` is what to run.
 
-**If your app calls `load_dotenv()`:** start in the folder that holds the `.env` it normally loads.
-python-dotenv takes the recorder for a debugger, and then looks for `.env` in the folder you start the command
-in and the folders above it, instead of starting beside the file that calls it. So your program can load a
-different settings file, or none. For the shop:
-
-```bash
-(cd ~/shop && "$OLDPWD/repo-tour" run . -- python3 shop.py)
-```
-
-The folder after `run` is still the code to tour, so use `..` if that is the folder above. If your app names the file,
-as in `load_dotenv("config/.env")`, start where you always do. If your command only works from another folder, as
-`python3 -m` can, the recorded run may load other settings.
-
 To tour a package, install it from its own folder first, so that Python runs the copy you are touring. This does
 that for `requests`, in a Python environment of its own. `requests` itself needs Python 3.10 or later:
 
@@ -169,6 +156,8 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
   programs the command starts.
 - Python hides from a recorder what runs while the recorder itself is at work. So a signal handler
   or a `__del__` can go unseen, and the error text of a Ctrl-C can name the recorder's own file.
+- On Python 3.9 to 3.11, a program that stores the answer to `sys.gettrace()` still sees the recorder; the page
+  names it.
 - In Python 3.9 and 3.10, threads that change one shared local variable can lose changes while any
   tool traces them, so a total they share may differ from a plain run.
 - Recording takes a little of Python's stack, so runaway recursion hits the limit about one call sooner.
