@@ -68,7 +68,7 @@ export interface Recording {
   modules: Map<string, string>;
   /** the program started threads below Python's own `threading`, which are not followed */
   loose: boolean;
-  /** Python's `sys.monitoring` told the recorder what ran, not a trace function: a debugger or a tracer hides nothing from it */
+  /** Python's `sys.monitoring` told the recorder what ran, not a trace function: a debugger or a tracer can run beside it */
   monitored: boolean;
   /** modules that asked Python whether something traces them, kept the answer, and were told of the recorder */
   asked: string[];

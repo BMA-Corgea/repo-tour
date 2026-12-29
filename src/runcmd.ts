@@ -151,10 +151,10 @@ function whyNone(none: 'no-python' | 'old-python' | 'no-calls', rec: Recording |
   if (rec && !rec.complete) return [`No tour: the program ended without a word to the recorder (os._exit, a signal, or another program in its place), and no function in ${root} was recorded before that.`];
   const unnamed = rec?.calls.filter((c) => rec.funcs[c.func]!.kind === 'l').length ?? 0;
   if (unnamed) return [`No tour: of ${root}, only lambdas or generator expressions were recorded (${unnamed.toLocaleString('en-US')} ${unnamed === 1 ? 'call' : 'calls'}), and a stop needs a function with a name.`];
-  if (rec?.monitored && !rec.stopped) return [`No tour: the program ran, but no function in ${root} did.`];
-  if (rec?.monitored) return [`No tour: something else took the recorder's place among Python's monitoring tools, and no function in ${root} was recorded before that.`];
+  if (rec?.monitored && rec.stopped) return [`No tour: something else took the recorder's place among Python's monitoring tools, and no function in ${root} was recorded before that.`];
+  // Never that none ran: the recorder knows of one process only.
   return [`No tour: the program ran, but no function in ${root} was recorded.`,
-    'Either none ran, or the recorder could not see it: a debugger, a tracer of the program\'s own, or a thread started below Python\'s threading module does that.'];
+    `Either none ran, or the recorder could not see it. It does not follow other processes: programs this one starts, or copies of itself (fork).${rec?.monitored ? '' : ' A debugger, a tracer of the program\'s own, or a thread started below Python\'s threading module can hide a call from it too.'}`];
 }
 
 export async function runTour(o: RunTourOptions): Promise<RunTour> {

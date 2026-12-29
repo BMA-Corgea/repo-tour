@@ -501,7 +501,17 @@ describe('the totals are true', () => {
       const t = await tour(py, 'unwatched.py');
       expect([v, t.code, t.page !== null]).toEqual([v, 0, watched(v)]);
       if (watched(v)) expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['work']]);
-      else expect(t.say.join(' ')).toMatch(/was recorded\. Either none ran, or the recorder could not see it: a debugger, a tracer/);
+      else expect(t.say.join(' ')).toMatch(/was recorded\. Either none ran, or the recorder could not see it\..* A debugger, a tracer/);
     }));
   }, 30_000);
+
+  it.each(['a child, as a reloader starts', 'a fork', 'a pool of forks'])('does not claim that nothing ran when it ran in another process: %s', async (how) => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [was, t] = await Promise.all([plain(py, 'elsewhere.py', [how]), tour(py, 'elsewhere.py', [how])]);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...was]);
+      expect([v, was[0], was[1]]).toEqual([v, 0, 'home ran\n']);
+      expect([v, t.page, t.say.length]).toEqual([v, null, 2]);
+      expect(t.say.join(' ')).toMatch(/no function in \S+ was recorded\. Either none ran, or .*does not follow other processes: programs this one starts, or copies of itself \(fork\)\./);
+    }));
+  }, 60_000);
 });
