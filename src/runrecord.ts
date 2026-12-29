@@ -68,6 +68,8 @@ export interface Recording {
   modules: Map<string, string>;
   /** the program started threads below Python's own `threading`, which are not followed */
   loose: boolean;
+  /** Python's `sys.monitoring` told the recorder what ran, not a trace function: a debugger or a tracer hides nothing from it */
+  monitored: boolean;
   /** the run set a signal handler, a `__del__` or a weak reference's callback: Python runs one that comes while the recorder works without a trace */
   unseen: boolean;
   /** other Python processes of the same command that ran the repository's code */
@@ -183,7 +185,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
   const byId = new Map<number, RunCall>();
   const rec: Recording = {
     python: '', files, funcs, calls, complete: false, over: 0, threads: 1, forks: 0, stopped: false, deep: 0, gap: false, dropped: false, capped: false,
-    loose: false, unseen: false, modules: new Map(), others: 0,
+    loose: false, monitored: false, unseen: false, modules: new Map(), others: 0,
   };
   const early = new Map<number, Touch[]>();
   const never = new Set<number>();
@@ -196,6 +198,8 @@ export async function readRecording(file: string): Promise<Recording | null> {
     if (r[0] === 'h') {
       if (r[1] !== VERSION) return null;
       rec.python = str(r[2]) ?? '';
+    } else if (r[0] === 'w') {
+      rec.monitored = true;
     } else if (r[0] === 's') {
       const b64 = str(r[3]);
       const at = str(r[2]) ?? '';
@@ -282,7 +286,7 @@ export async function readRecording(file: string): Promise<Recording | null> {
     const lines = ran.get(n);
     // one that is only written, in a docstring or a function that never ran, sets nothing
     if (handlersIn(f.text).some((h) => !whole || [...(lines ?? [])].some((l) => l >= h.from && l <= h.to))) rec.unseen = true;
-    if (/\bstart_new_thread\(/.test(f.text)) rec.loose = true;
+    if (!rec.monitored && /\bstart_new_thread\(/.test(f.text)) rec.loose = true;
   }
   // Threads can write a call's row a moment out of turn; its number is the order it began in.
   calls.sort((a, b) => a.id - b.id);

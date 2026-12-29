@@ -2,11 +2,17 @@
 
 `repo-tour run <repo> -- <command>` puts a folder holding this file, named sitecustomize.py, on PYTHONPATH for the
 command alone. Python imports it before the program starts. It takes itself off the path and out of the environment,
-hands over to the machine's own sitecustomize if there is one, and starts a trace function. It needs the standard
-library of Python 3.9 or later, and writes to its own folder only.
+hands over to the machine's own sitecustomize if there is one, and starts watching. It needs the standard library of
+Python 3.9 or later, and writes to its own folder only.
+
+Python tells it what runs in one of two ways, and both feed the same writer:
+  - sys.monitoring, on 3.12 and later. sys.gettrace() stays None, because there is no trace function, and a debugger or a
+    tracer of the program's own works beside it;
+  - a trace function (sys.settrace), before 3.12, or when all the places sys.monitoring has for tools are taken.
 
 What it writes, one JSON list per line, to run-<pid>.jsonl:
   ["h", version, python, pid]                            the start
+  ["w"]                                                  it is sys.monitoring that watches, not a trace function
   ["s", file, path, source]                              a file of the repository, base64 of its bytes when it first ran;
                                                          again, with a new number, if it was reloaded and had changed
   ["f", func, file, name, first line, kind, code lines, docstring's first paragraph]  kind: d def, g generator, a async, l lambda or loose generator
@@ -29,17 +35,21 @@ What it writes, one JSON list per line, to run-<pid>.jsonl:
 Rules it keeps, because the program must not notice it:
   - it never calls a method of the program's own objects: a value is shown only if its type is exactly a built-in one;
   - it keeps no reference to a frame or a value, so nothing lives longer than it would have;
-  - the trace functions catch no exception they did not expect: one raised there by a signal handler is the program's;
+  - the functions Python calls catch no exception they did not expect: one raised there by a signal handler is the program's;
   - every function it uses was bound before the program started, so a program that patches os or open cannot reach it;
   - the modules it loaded are its own copies: the program imports its own, which may be a json.py beside it;
   - before Python 3.13 a trace function that returns puts back the variables it was shown, so where closures share one it
     looks again as its very last act. Without that, two threads that share a counter would lose counts.
-What a program can still notice: an audit hook of its own sees this file's opens, and Python 3.9 and 3.10 keep a deleted
+What a program can still notice: an audit hook of its own sees this file's opens, and its looks at a caller's code (one at
+most for each call; it finds a frame without sys._getframe, which would tell the hook of every line). On 3.12 and later the
+recorder holds one of the six places for tools, number 4 if it is free, and a program that insists on that one gets an
+error. A tracer function of the program's own is not recorded, as Python runs it without telling anyone. Python 3.9 and 3.10 keep a deleted
 argument until the next line, as they do under any trace function. Python runs a signal handler, or a __del__, that comes
-while a trace function runs without tracing it: such a call is not seen, and a handler that looks at its frame, or raises,
+while the recorder looks without telling it: such a call is not seen, and a handler that looks at its frame, or raises,
 shows this file's functions on the stack. Before Python 3.11, threads that change one shared local variable can still lose
 changes, as they do under a trace function that does nothing. If a signal handler raises while a trace function
-runs, Python stops all tracing (the page says so), and 3.9 then names the last traced line in a traceback.
+runs, Python stops all tracing (the page says so), and 3.9 then names the last traced line in a traceback. With
+sys.monitoring the recording goes on.
 """
 import sys
 
@@ -174,6 +184,16 @@ def _start():
     # Which Pythons write a frame's variables back after a trace function: always, or once it has read them
     ALWAYS_BACK, READ_BACK = sys.version_info < (3, 11), (3, 11) <= sys.version_info < (3, 13)
     look = _operator.attrgetter("f_locals")
+    MON = getattr(sys, "monitoring", None)
+    if MON is not None:
+        _use, _free, _tool, _register = MON.use_tool_id, MON.free_tool_id, MON.get_tool, MON.register_callback
+        _events, _set_events, _set_local = MON.get_events, MON.set_events, MON.set_local_events
+        EV = MON.events
+        EVERYWHERE = EV.PY_START | EV.PY_RESUME | EV.PY_THROW | EV.PY_UNWIND
+        IN_OURS = EV.LINE | EV.PY_RETURN
+    SLOTS = (4, 5, 3, 2, 1, 0)  # by custom 0 is a debugger's, 1 coverage's, 2 a profiler's, 5 an optimizer's; hypothesis takes 3
+    TOOL = "repo-tour"
+    slot = hooks = None  # with sys.monitoring: our place, and id(frame) -> (its call, whether it is a comprehension of that call)
     GENERATOR, ASYNC = 0x20, 0x80 | 0x200
     WAITS_BYTE = bytes((WAITS,)) if WAITS >= 0 else b""
     COMPREHENSIONS = frozenset(("<listcomp>", "<setcomp>", "<dictcomp>", "<genexpr>"))
@@ -340,12 +360,15 @@ def _start():
     loaded = {}   # co_filename -> the hash of its source when its module last ran
     standard = {}  # co_filename of a file outside the repository -> is it the standard library's
     funcs = {}    # id(code) -> Func; a Func keeps its code, so the id is never used again
-    here_is = _thread._local()  # each thread's number, in the order seen; its ident would be used again
+
+    class Here(_thread._local):
+        looks = iter(())  # until `anew` puts the thread's own finder there
+    here_is = Here()  # each thread's number, in the order seen; its ident would be used again
     threads = []
     held = [b""]  # bytes that are still to be written
     open_calls = {}
     notes = []
-    state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "loose": False, "dropped": False, "rows": 0, "due": 0.0, "full": FLUSH}
+    state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "loose": False, "dropped": False, "first": True, "rows": 0, "due": 0.0, "full": FLUSH}
 
     def flush(wait=False):
         # the file is opened by name each time: a program that closes every descriptor cannot make this write elsewhere
@@ -468,12 +491,14 @@ def _start():
         return tuple(out)
 
     class Func(object):
-        __slots__ = ("id", "code", "names", "count", "gen", "bytes", "inner", "cells", "loops")
+        __slots__ = ("id", "code", "names", "count", "gen", "bytes", "inner", "cells", "loops", "open", "watched")
 
         def __init__(self, code, file, module):
             self.id = next(func_ids)
             self.code = code
             self.count = 0
+            self.open = 0         # calls of it that are not over
+            self.watched = False  # sys.monitoring reports its lines
             flags = code.co_flags
             self.gen = bool(flags & (GENERATOR | ASYNC))
             self.bytes = code.co_code
@@ -591,6 +616,7 @@ def _start():
             if self.id not in open_calls:
                 return
             del open_calls[self.id]
+            self.func.open -= 1
             buf.append(row)
             try:
                 pace()
@@ -599,8 +625,13 @@ def _start():
 
     TRACE = type(Call.__init__.__get__(object.__new__(Call)))  # the type of a bound method
 
+    NOBODY = (None, False)
+
     def owner(frame):
         """The recorded call a frame belongs to, or None."""
+        if hooks is not None:
+            held = hooks.get(id(frame))
+            return None if held is None or held[1] else held[0]
         t = frame.f_trace
         if type(t) is TRACE and type(t.__self__) is Call:
             return t.__self__
@@ -634,12 +665,21 @@ def _start():
     INNER_CODE = inner_trace(None).__code__
 
     def is_inner(frame):
+        if hooks is not None:
+            held = hooks.get(id(frame))
+            return held is not None and held[1]
         t = frame.f_trace
         return type(t) is INNER and t.__code__ is INNER_CODE
 
-    def left(call, line, frame):
+    def went_out(frame, code):
+        """Someone else's code begins or goes on: if the repository's own called it, that call has gone out."""
+        back = frame.f_back
+        call = None if back is None else owner(back)
+        if call is not None and (call.outs is None or len(call.outs) < MAX_OUTS):
+            left(call, back.f_lineno, frame, code)
+
+    def left(call, line, frame, code):
         """A call went straight from the repository's code into someone else's."""
-        code = frame.f_code
         module, name = _get(frame.f_globals, "__name__"), code.co_filename
         if type(module) is not str or name[:1] == "<" or code.co_name[:1] == "<" or code.co_name == "__del__":
             return
@@ -659,7 +699,7 @@ def _start():
             return
         try:
             if event == "sys.settrace":
-                if _getpid() == pid and _gettrace() is on_call:
+                if hooks is None and _getpid() == pid and _gettrace() is on_call:
                     state["gap"] = True
                     in_part()
                 return
@@ -671,7 +711,7 @@ def _start():
         if event == "_thread.start_new_thread":  # 3.12 and later say so; threading's own threads are followed
             f = args[0]
             f = f.__func__ if type(f) is TRACE else None
-            if type(f) is not type(on_audit) or f.__code__.co_name != "_bootstrap":
+            if hooks is None and (type(f) is not type(on_audit) or f.__code__.co_name != "_bootstrap"):
                 state["loose"] = True
             return
         if event in LAST_WORDS:
@@ -698,17 +738,14 @@ def _start():
         return quoted(what, 72)[1:-1] if type(what) is str else None
 
     def begin(frame):
-        """The trace function of a call that starts or goes on, or None when it is not recorded."""
+        """The trace function of a call that goes on, None when it is not recorded, or NEW for `on_call` to open."""
         code = frame.f_code
         name = code.co_filename
         file = files[name] if name in files else file_of(name)
         if not state["on"]:
             return None
         if file is None:
-            back = frame.f_back
-            call = None if back is None else owner(back)
-            if call is not None and (call.outs is None or len(call.outs) < MAX_OUTS):
-                left(call, back.f_lineno, frame)
+            went_out(frame, code)
             if code.co_name == "<module>" and _get(frame.f_globals, "__name__") == "threading":
                 frame.f_trace_lines = False
                 return when_threading_is_loaded
@@ -723,21 +760,38 @@ def _start():
                     call.resumes += 1
                     call.exc = None
                 return again
-        if code.co_flags & (GENERATOR | ASYNC) and frame.f_lasti >= 0 and MADE is not None and MADE in code.co_code[max(0, frame.f_lasti - 2):frame.f_lasti + 1:2]:
-            return None  # made and never started: closing it, or an error thrown into it, ends it before its first line
+        if unstarted(frame, code):
+            return None
+        return NEW
+    NEW = object()
+
+    def unstarted(frame, code):
+        """A generator made and never started: closing it, or an error thrown into it, ends it before its first line."""
+        at = frame.f_lasti
+        return bool(code.co_flags & (GENERATOR | ASYNC)) and at >= 0 and MADE is not None and MADE in code.co_code[max(0, at - 2):at + 1:2]
+
+    def opened(frame, code, file):
+        """The call that begins in a frame, and False; or the call whose comprehension it is, and True. No call past the limit."""
         func = funcs.get(id(code))
         if func is None:
             if code.co_name == "<module>":
-                file = loaded_again(name, file)
+                file = loaded_again(code.co_filename, file)
             func = funcs[id(code)] = Func(code, file, _get(frame.f_globals, "__name__"))
         # the nearest call of the repository's own above this one, and the line it stood at
         above = frame.f_back
         parent = direct = below = None
         while above is not None:
-            parent = owner(above)
-            if parent is not None:
+            # `owner` and `is_inner`, spelled out: a function more would need more room at the edge of the program's stack
+            if hooks is None:
+                t = above.f_trace
+                held = t.__self__ if type(t) is TRACE and type(t.__self__) is Call else None
+                inside = type(t) is INNER and t.__code__ is INNER_CODE
+            else:
+                held, inside = hooks.get(id(above), NOBODY)
+            if held is not None and not inside:
+                parent = held
                 break
-            if is_inner(above):
+            if inside:
                 if below is None:  # a comprehension of the parent's: the line inside the innermost is the calling line
                     below = above.f_lineno
             else:
@@ -746,16 +800,13 @@ def _start():
                     direct = above
             above = above.f_back
         if func.inner and parent is not None and code in parent.func.loops:
-            return inner_trace(parent)
+            return parent, True
         if state["calls"] >= MAX_CALLS:
             if not state["over"]:
                 buf.append(["l"])
             state["over"] += 1
             func.count += 1
-            if func.gen:
-                frame.f_trace_lines = False
-                return passed
-            return None
+            return None, False
         state["calls"] += 1
         func.count += 1
         outside = None
@@ -778,20 +829,34 @@ def _start():
                     values.append([n, HIDDEN if before is not None and v is not None and hides_next(before, v) else named(n, v)])
                     before = v
         call = Call(func)
-        if READ_BACK:
+        if READ_BACK and hooks is None:
             call.have = have
+        elif READ_BACK and have is not None:
+            have.clear()  # 3.12: the frame keeps this dict, and with it the arguments. Nothing is put back from it
         line = None if above is None else below or above.f_lineno
         buf.append(["c", call.id, func.id, None if parent is None else parent.id, line, outside, thread, values])
         open_calls[call.id] = call
+        func.open += 1
+        if hooks is not None:
+            hooks[id(frame)] = call, False  # before `pace`, where a signal handler may raise: how the call ends is still seen
         try:
             pace()
         except RecursionError:
             pass
-        return call.trace
+        return call, False
 
     def on_call(frame, event, arg):
         try:
             again = begin(frame)
+            if again is NEW:
+                again = None
+                code = frame.f_code
+                call, inner = opened(frame, code, files[code.co_filename])
+                if call is not None:
+                    again = inner_trace(call) if inner else call.trace
+                elif funcs[id(code)].gen:
+                    frame.f_trace_lines = False
+                    again = passed
         except RecursionError:  # the program is at the edge of its stack: leave the room to it
             state["deep"] += 1
             again = None
@@ -809,19 +874,156 @@ def _start():
             if hook is not None or vars(module)["_trace_hook"] is on_call:
                 vars(module)["_trace_hook"] = hook
 
+    # ---- sys.monitoring: Python 3.12 and later -----------------------------------------------------------------------
+    def finder():
+        """Gives the frame of the program that Python called the recorder from: the finder's caller is the callback.
+
+        As sys._getframe, without the audit event that raises: a hook of the program's would see one for each line. The
+        callbacks ask it themselves, as a function in between would need more room at the edge of the program's stack."""
+        me = yield
+        while True:
+            yield me.f_back.f_back
+
+    def anew():
+        """The first look of a thread, or the first after an exception ended the finder."""
+        looks = finder()
+        next(looks)
+        frame = looks.send(looks.gi_frame)  # this function's caller: the callback
+        here_is.looks = looks
+        return frame.f_back
+
+    def began(code, _offset):
+        """Any function begins, the repository's own or not."""
+        if not state["on"]:
+            return
+        if state["first"]:
+            if code.co_filename.startswith("<frozen importlib"):
+                return
+            state["first"] = False
+            step_aside()
+        try:
+            frame = next(here_is.looks, None) or anew()
+            hooks.pop(id(frame), None)  # Python can end a generator without a word, and use its address again
+            name = code.co_filename
+            file = files[name] if name in files else file_of(name)
+            if file is None:
+                went_out(frame, code)
+                return
+            call, inner = opened(frame, code, file)
+            func = funcs[id(code)]
+            if inner:
+                hooks[id(frame)] = call, True
+            keep = call is not None or func.open > 0  # past the limit, and no call of it open: nobody keeps its lines
+            if keep != func.watched and _tool(slot) == TOOL:  # or something has taken the place, which `finish` will say
+                func.watched = keep
+                _set_local(slot, code, IN_OURS if keep else 0)
+        except RecursionError:  # the program is at the edge of its stack: leave the room to it
+            state["deep"] += 1
+
+    def went_on(code, _offset, *thrown):
+        """A generator or coroutine goes on, or meets an exception thrown into it."""
+        if not state["on"]:
+            return
+        try:
+            frame = next(here_is.looks, None) or anew()
+            name = code.co_filename
+            if (files[name] if name in files else file_of(name)) is None:
+                went_out(frame, code)
+            elif thrown and unstarted(frame, code):
+                hooks.pop(id(frame), None)
+            else:
+                call = owner(frame)
+                if call is not None:
+                    call.resumes += 1
+        except RecursionError:
+            state["deep"] += 1
+
+    def lined(_code, line):
+        if not state["on"]:
+            return
+        try:
+            call, inner = hooks.get(id(next(here_is.looks, None) or anew()), NOBODY)
+            if call is None:
+                return
+            if inner:
+                call.inner.add(line)
+            elif line not in call.lines:
+                call.lines.add(line)
+                pace()
+        except RecursionError:
+            state["deep"] += 1
+
+    def ended(how):
+        def end(code, _offset, what):
+            if id(code) not in funcs or not state["on"]:
+                return
+            call = None
+            try:
+                frame = next(here_is.looks, None) or anew()
+                call, inner = hooks.get(id(frame), NOBODY)
+                if call is not None and not inner:
+                    call.end(how, frame.f_lineno, call.value(what) if how == "r" else raised((type(what), what)))
+                hooks.pop(id(frame), None)
+            except RecursionError:  # with less room: that it ended here, and not with what
+                state["deep"] += 1
+                if call is None and how == "x" and what.__traceback__ is not None:
+                    frame = what.__traceback__.tb_frame
+                    call, inner = hooks.get(id(frame), NOBODY)
+                if call is not None and not inner and call.func.code is code:
+                    try:
+                        call.end(how, frame.f_lineno, None)
+                        hooks.pop(id(frame), None)
+                    except RecursionError:
+                        call.cut = True
+        return end
+
+    def watch():
+        """Take a place among sys.monitoring's tools. False when there is none, or no sys.monitoring."""
+        nonlocal slot, hooks
+        for n in SLOTS if MON is not None else ():
+            try:
+                _use(n, TOOL)
+            except ValueError:  # taken
+                continue
+            slot, hooks = n, {}
+            anew()  # this thread's finder, made before the program can have an audit hook
+            for event, f in ((EV.PY_START, began), (EV.PY_RESUME, went_on), (EV.PY_THROW, went_on), (EV.LINE, lined),
+                             (EV.PY_RETURN, ended("r")), (EV.PY_UNWIND, ended("x"))):
+                _register(n, event, f)
+            _set_events(n, EVERYWHERE)
+            return True
+        return False
+
+    def unwatch():
+        """Give the place back. False when something had taken it, or had turned the recorder off there."""
+        if _tool(slot) != TOOL:
+            return False
+        whole = _events(slot) == EVERYWHERE
+        _set_events(slot, 0)
+        for func in list(funcs.values()):
+            if func.watched:
+                _set_local(slot, func.code, 0)
+        _free(slot)
+        return whole
+
     def finish():
         if _getpid() != pid or not state["on"]:
             return
         state["on"] = False
-        if _gettrace() is not on_call and _gettrace() is not first_call:
+        if hooks is not None:
+            if not unwatch():
+                in_part()
+                notes.append("tracer")
+        elif _gettrace() is not on_call and _gettrace() is not first_call:
             in_part()
             notes.append("dropped" if state["dropped"] else "tracer")
         elif state["gap"]:
             notes.append("gap")
         if state["loose"]:
             notes.append("loose")
-        _settrace(None)
-        threads_too(None)
+        if hooks is None:
+            _settrace(None)
+            threads_too(None)
         if state["over"]:
             notes.append("over:%d" % state["over"])
             buf.extend([["n", f.id, f.count] for f in funcs.values()])
@@ -844,6 +1046,9 @@ def _start():
 
     def in_child():
         state["on"] = False
+        if hooks is not None:
+            unwatch()
+            return
         _settrace(None)
         threads_too(None)
 
@@ -856,18 +1061,24 @@ def _start():
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=in_child, after_in_parent=in_parent)
 
-    def first_call(frame, event, arg):
+    def step_aside():
         """Python has to find this file in sys.modules until it is loaded; from then on the program must not."""
-        if frame.f_code.co_filename.startswith("<frozen importlib"):
-            return None
         mine = _modules.get("sitecustomize")
         if type(mine) is type(sys) and vars(mine).get("_start") is _start:
             del _modules["sitecustomize"]
+
+    def first_call(frame, event, arg):
+        if frame.f_code.co_filename.startswith("<frozen importlib"):
+            return None
+        step_aside()
         _settrace(on_call)
         return on_call(frame, event, arg)
 
     def go():
         sys.addaudithook(on_audit)
+        if watch():
+            buf.append(["w"])
+            return
         threads_too(on_call)
         _settrace(first_call)
     return go

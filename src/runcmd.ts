@@ -107,7 +107,7 @@ export function notesOf(rec: Recording, values: boolean, { importing, calls, kep
   if (rec.over && calls > kept) out.push(`The recording keeps the first ${kept.toLocaleString('en-US')} of those ${calls.toLocaleString('en-US')} calls. ${n(calls - kept, 'The other one was', 'The other % were')} only counted.`);
   if (rec.dropped) out.push("The program reached Python's recursion limit, and this Python stops all tracing there. Later calls are missing.");
   else if (rec.deep) out.push("The program reached Python's recursion limit, so some of its deepest calls may be missing.");
-  if (rec.stopped) out.push('The recording stopped before the program did: something else took over Python\'s tracing, such as a debugger, a coverage tool or an interrupt. Later calls are missing.');
+  if (rec.stopped) out.push(`The recording stopped before the program did: ${rec.monitored ? 'something else took the recorder\'s place among Python\'s monitoring tools' : 'something else took over Python\'s tracing, such as a debugger, a coverage tool or an interrupt'}. Later calls ${rec.monitored ? 'may be' : 'are'} missing.`);
   if (rec.gap) out.push('Something else took over Python\'s tracing for a while and gave it back, such as a debugger or a test. Calls made in between are missing.');
   if (!rec.complete) out.push(`The program ended without a word to the recorder (os._exit, a signal, another program in its place, or no way left to write a file), so its last calls may be missing.${rec.capped ? ` The recording keeps the first ${kept.toLocaleString('en-US')} calls, and the later ones could not be counted.` : ''}`);
   if (rec.unseen) out.push('This run set a signal handler, a __del__ or the like. Python does not show the recorder a call of that kind that comes while the recorder itself is at work, so the counts are the least there were. A handler that looks at the stack, or stops the program, may show the recorder\'s own functions there.');
@@ -140,6 +140,8 @@ function whyNone(none: 'no-python' | 'old-python' | 'no-calls', rec: Recording |
   if (rec && !rec.complete) return [`No tour: the program ended without a word to the recorder (os._exit, a signal, or another program in its place), and no function in ${root} was recorded before that.`];
   const unnamed = rec?.calls.filter((c) => rec.funcs[c.func]!.kind === 'l').length ?? 0;
   if (unnamed) return [`No tour: of ${root}, only lambdas or generator expressions were recorded (${unnamed.toLocaleString('en-US')} ${unnamed === 1 ? 'call' : 'calls'}), and a stop needs a function with a name.`];
+  if (rec?.monitored && !rec.stopped) return [`No tour: the program ran, but no function in ${root} did.`];
+  if (rec?.monitored) return [`No tour: something else took the recorder's place among Python's monitoring tools, and no function in ${root} was recorded before that.`];
   return [`No tour: the program ran, but no function in ${root} was recorded.`,
     'Either none ran, or the recorder could not see it: a debugger, a tracer of the program\'s own, or a thread started below Python\'s threading module does that.'];
 }

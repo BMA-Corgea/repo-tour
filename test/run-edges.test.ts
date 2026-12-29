@@ -22,6 +22,10 @@ for (const name of ['python3', 'python3.9', 'python3.10', 'python3.11', 'python3
   if (r.status === 0 && v && exe && Number(v.split('.')[1]) >= 9 && !PYTHONS.has(v)) PYTHONS.set(v, exe);
 }
 const PY = [...PYTHONS.values()][0] ?? 'python3';
+/** 3.12 and later are watched through sys.monitoring, the ones before through a trace function. */
+const watched = (v: string): boolean => Number(v.split('.')[1]) >= 12;
+const TRACED = [...PYTHONS].filter(([v]) => !watched(v));
+const WATCHED = [...PYTHONS].filter(([v]) => watched(v));
 const ENV: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
 delete ENV['PYTHONPATH'];
 
@@ -84,8 +88,8 @@ describe('the run is the same with the recorder in it', () => {
       const [was, got] = await Promise.all([plain(py, script), tour(py, script)]);
       expect([v, got.code, got.stdout, got.stderr]).toEqual([v, ...was]);
       expect(was[0]).toBe(0);
-      const cutOff = got.html.includes('this Python stops all tracing there');   // 3.9 itself, and the page says so
-      expect([v, cutOff]).toEqual([v, script === 'deep.py' && v === '3.9']);
+      const cutOff = got.html.includes('this Python stops all tracing there');   // 3.9 and 3.10 themselves, and the page says so
+      expect([v, cutOff]).toEqual([v, script === 'deep.py' && (v === '3.9' || v === '3.10')]);
       if (!cutOff) expect([v, got.by(first).endName]).toEqual([v, 'Returned']);
     }));
   }, 120_000);
@@ -268,7 +272,7 @@ describe('a recording that is not whole says so', () => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const t = await tour(py, 'unseen.py');
       expect(t.html).toContain('Python does not show the recorder a call of that kind');
-      expect(t.html).toContain('threads below Python');
+      expect([v, t.html.includes('threads below Python'), t.stops.some((s) => s.title === 'work')]).toEqual([v, !watched(v), watched(v)]);
       expect([v, t.html.includes('At least')]).toEqual([v, true]);
     }));
   }, 60_000);
@@ -297,13 +301,40 @@ describe('a recording that is not whole says so', () => {
     }));
   }, 60_000);
 
-  it('something else traced for a while', async () => {
-    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+  it.skipIf(!WATCHED.length)('3.12 and later: a program that asks whether something traces it gets its own answer', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'asks.py');
+      expect([v, t.stdout]).toEqual([v, 'True False no\n']);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'asks']]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!TRACED.length)('something else traced for a while', async () => {
+    await Promise.all(TRACED.map(async ([v, py]) => {
       const t = await tour(py, 'traced.py');
       expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'quiet', 'one', 'three']]);
       expect([v, t.by('quiet').text]).toEqual([v, expect.stringMatching(/At least \d of its 6 lines of code ran/)]);
       expect(t.html).toContain('Calls made in between are missing');
     }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: something else traced for a while, and nothing is missing', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'traced.py');
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'quiet', 'one', 'two', 'three']]);
+      expect([v, t.by('quiet').text]).toEqual([v, expect.stringMatching(/All 6 of its lines of code ran/)]);
+      expect([v, t.html.includes('Calls made in between are missing')]).toEqual([v, false]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: another tool of sys.monitoring beside the recorder, or in its place', async () => {
+    await Promise.all(WATCHED.flatMap(([v, py]) => ['polite', 'takes', 'frees'].map(async (how) => {
+      const [t, alone] = await Promise.all([tour(py, 'takes.py', [how]), plain(py, 'takes.py', [how])]);
+      expect([v, how, t.code, t.stdout, t.stderr]).toEqual([v, how, ...alone]);
+      // a place given back and taken by nobody may go on being told: which Pythons do is their own affair
+      if (how !== 'frees') expect([v, how, t.stops.map((s) => s.title)]).toEqual([v, how, how === 'polite' ? ['main', 'before', 'after'] : ['main', 'before']]);
+      expect([v, how, t.html.includes('something else took the recorder\'s place among Python\'s monitoring tools')]).toEqual([v, how, how !== 'polite']);
+    })));
   }, 60_000);
 
   it.each([['SIGTERM', 143], ['SIGHUP', 129]] as const)('%s sent to repo-tour reaches the program, and the page is still written', async (signal, code) => {
@@ -412,8 +443,11 @@ describe('the totals are true', () => {
   }, 30_000);
 
   it('does not claim that nothing ran when the recorder may have been turned off', async () => {
-    const t = await tour(PY, 'unwatched.py');
-    expect([t.code, t.page]).toEqual([0, null]);
-    expect(t.say.join(' ')).toMatch(/was recorded\. Either none ran, or the recorder could not see it: a debugger, a tracer/);
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'unwatched.py');
+      expect([v, t.code, t.page !== null]).toEqual([v, 0, watched(v)]);
+      if (watched(v)) expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['work']]);
+      else expect(t.say.join(' ')).toMatch(/was recorded\. Either none ran, or the recorder could not see it: a debugger, a tracer/);
+    }));
   }, 30_000);
 });
