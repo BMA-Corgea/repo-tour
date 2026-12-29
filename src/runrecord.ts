@@ -202,6 +202,8 @@ export async function readRecording(file: string): Promise<Recording | null> {
       rec.python = str(r[2]) ?? '';
     } else if (r[0] === 'w') {
       rec.monitored = true;
+    } else if (r[0] === 'q') {
+      rec.stopped = true;
     } else if (r[0] === 's') {
       const b64 = str(r[3]);
       const at = str(r[2]) ?? '';

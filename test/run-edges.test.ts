@@ -367,6 +367,22 @@ describe('a recording that is not whole says so', () => {
     })));
   }, 60_000);
 
+  const WAYS = ['takes', 'takes and is quiet', 'frees', 'swaps start', 'swaps resume', 'swaps throw', 'swaps line', 'swaps return', 'swaps unwind',
+    'swaps for a while', 'events off', 'events off for a while', 'own events off', 'own lines off', 'shares', 'clears'];
+  it.skipIf(!WATCHED.length).each(WAYS)('3.12 and later: no line that ran is shown as not run when a program %s', async (how) => {
+    await Promise.all(WATCHED.filter(([v]) => how !== 'clears' || Number(v.split('.')[1]) >= 14).map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, 'loses.py', [how]), plain(py, 'loses.py', [how])]);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
+      expect([v, alone[0]]).toEqual([v, 0]);
+      expect([v, t.html.includes('The recording stopped before the program did')]).toEqual([v, true]);
+      expect([v, t.by('work').text]).toEqual([v, expect.stringMatching(/At least \d of its 6 lines of code ran/)]);
+      // every line of the others runs; `pick` leaves out its `raise`, and its first call the two lines after that
+      const short = t.stops.filter((s) => !/All \d+ of its|Both of its|At least \d/.test(s.text) && !(s.title === 'pick' && s.lit.length >= 2));
+      expect([v, short.map((s) => [s.title, s.text])]).toEqual([v, []]);
+      expect([v, t.html.includes('Later calls may be missing, and so may lines of the calls that had begun')]).toEqual([v, true]);
+    }));
+  }, 60_000);
+
   it.each([['SIGTERM', 143], ['SIGHUP', 129]] as const)('%s sent to repo-tour reaches the program, and the page is still written', async (signal, code) => {
     const view = path.join(dir, `sig-${signal}.html`);
     const c = spawn(process.execPath, ['--import', path.join(ROOT, 'node_modules/tsx/dist/loader.mjs'), path.join(ROOT, 'src/cli.ts'), 'run', path.join(dir, 'edge'), '--no-interpret', '--view', view, '--', PY, path.join(dir, 'edge', 'waits_long.py')], { cwd: dir, env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });

@@ -158,7 +158,7 @@ def _start():
         below = e.__traceback__ and e.__traceback__.tb_next
         if below is None:
             return True
-        hook = any([type(v) is str and v == "open" for v in given(below.tb_frame)])
+        hook = any([type(v) is str and v in ("open", SWAPS) for v in given(below.tb_frame)])
         while hook and below is not None:
             hook = not any([type(v) is FRAME for v in given(below.tb_frame)])
             below = below.tb_next
@@ -171,7 +171,8 @@ def _start():
     _get = dict.get  # a namespace may be a dict of the program's own making
     TOUCHES = {"socket.connect": "network", "subprocess.Popen": "process", "sqlite3.connect": "database"}
     LAST_WORDS = frozenset(("os.exec", "os.kill"))  # the process may be about to end without a word
-    WATCHED = LAST_WORDS | frozenset(TOUCHES) | {"sys.settrace", "_thread.start_new_thread"}
+    SWAPS = "sys.monitoring.register_callback"
+    WATCHED = LAST_WORDS | frozenset(TOUCHES) | {"sys.settrace", "_thread.start_new_thread", SWAPS}
     cwd = os.getcwd()
 
     from opcode import opmap
@@ -190,7 +191,7 @@ def _start():
     MON = getattr(sys, "monitoring", None)
     if MON is not None:
         _use, _free, _tool, _register = MON.use_tool_id, MON.free_tool_id, MON.get_tool, MON.register_callback
-        _events, _set_events, _set_local = MON.get_events, MON.set_events, MON.set_local_events
+        _events, _set_events, _local, _set_local = MON.get_events, MON.set_events, MON.get_local_events, MON.set_local_events
         EV = MON.events
         EVERYWHERE = EV.PY_START | EV.PY_RESUME | EV.PY_THROW | EV.PY_UNWIND
         IN_OURS = EV.LINE | EV.PY_RETURN
@@ -366,12 +367,14 @@ def _start():
 
     class Here(_thread._local):
         looks = iter(())  # until `anew` puts the thread's own finder there
+        sets = False      # the recorder itself is setting its callbacks
     here_is = Here()  # each thread's number, in the order seen; its ident would be used again
     threads = []
     held = [b""]  # bytes that are still to be written
     open_calls = {}
     notes = []
-    state = {"on": True, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "loose": False, "dropped": False, "first": True, "rows": 0, "due": 0.0, "full": FLUSH}
+    changes = set()  # the threads that have set a callback of sys.monitoring since `swapped` last looked
+    state = {"on": True, "lost": False, "calls": 0, "over": 0, "deep": 0, "forks": 0, "gap": False, "loose": False, "dropped": False, "first": True, "rows": 0, "due": 0.0, "full": FLUSH}
 
     def flush(wait=False):
         # the file is opened by name each time: a program that closes every descriptor cannot make this write elsewhere
@@ -723,6 +726,13 @@ def _start():
             flush()
             return
         try:
+            if event == SWAPS:  # it is about to be set: `gone` looks once it is, or here before the next one
+                if hooks is not None and not here_is.sets:
+                    own = _thread.get_ident()
+                    if own in changes:
+                        gone(None)
+                    changes.add(own)
+                return
             frame = _getframe(1)
             while frame is not None:
                 call = owner(frame)
@@ -899,6 +909,59 @@ def _start():
         here_is.looks = looks
         return frame.f_back
 
+    def gone(code):
+        """Whether something else has the recorder's place among the tools, or a part of it: its name, its events, those of
+        this code, or a callback. Then it records no more: with some events missing, a line would go to the wrong call."""
+        try:
+            func = funcs.get(id(code))
+            if (_tool(slot) is TOOL and _events(slot) == EVERYWHERE
+                    and (func is None or not func.watched or _local(slot, code) == IN_OURS)
+                    and not (changes and swapped())):
+                return False
+        except ValueError as e:  # the place was given back between two of these
+            if not mine(e):
+                raise
+        if not state["lost"]:
+            state["on"], state["lost"] = False, True
+            in_part()
+            buf.append(["q"])
+            flush()
+            quiet()
+        return True
+
+    def swapped():
+        """Whether another callback stands where one of the recorder's was. Python tells only who sets one again, which an
+        audit hook of the program's hears of: so this is asked once after the program has set one, and not at each call."""
+        here_is.sets = True
+        try:
+            for event, f in places:
+                was = _register(slot, event, f)
+                if was is not f:
+                    _register(slot, event, was)
+                    return True
+            changes.discard(_thread.get_ident())  # not another thread's: that one may be about to set it
+            return False
+        except Exception as e:
+            if type(e) is RecursionError or not mine(e):
+                raise
+            return True  # a hook of the program's refused, so nobody knows
+        finally:
+            here_is.sets = False
+    places = []
+
+    def quiet():
+        """Take back the events that are still the recorder's own."""
+        try:
+            if _tool(slot) is TOOL:
+                if _events(slot) == EVERYWHERE:
+                    _set_events(slot, 0)
+                for func in list(funcs.values()):
+                    if func.watched and _local(slot, func.code) == IN_OURS:
+                        _set_local(slot, func.code, 0)
+        except ValueError as e:
+            if not mine(e):
+                raise
+
     def began(code, _offset):
         """Any function begins, the repository's own or not."""
         if not state["on"]:
@@ -916,14 +979,17 @@ def _start():
             if file is None:
                 went_out(frame, code)
                 return
+            if gone(code):
+                return
             call, inner = opened(frame, code, file)
             func = funcs[id(code)]
             if inner:
                 hooks[id(frame)] = call, True
             keep = call is not None or func.open > 0  # past the limit, and no call of it open: nobody keeps its lines
-            if keep != func.watched and _tool(slot) == TOOL:  # or something has taken the place, which `finish` will say
-                func.watched = keep
+            if keep != func.watched:
+                func.watched = False  # until it is so: `gone` may look from another thread
                 _set_local(slot, code, IN_OURS if keep else 0)
+                func.watched = keep
         except RecursionError:  # the program is at the edge of its stack: leave the room to it
             state["deep"] += 1
 
@@ -940,21 +1006,23 @@ def _start():
                 hooks.pop(id(frame), None)
             else:
                 call = owner(frame)
-                if call is not None:
+                if call is not None and not gone(code):
                     call.resumes += 1
         except RecursionError:
             state["deep"] += 1
 
-    def lined(_code, line):
+    def lined(code, line):
         if not state["on"]:
             return
         try:
             call, inner = hooks.get(id(next(here_is.looks, None) or anew()), NOBODY)
-            if call is None:
+            if call is not None and line in (call.inner if inner else call.lines):
+                return
+            if gone(code) or call is None:
                 return
             if inner:
                 call.inner.add(line)
-            elif line not in call.lines:
+            else:
                 call.lines.add(line)
                 pace()
         except RecursionError:
@@ -968,6 +1036,8 @@ def _start():
             try:
                 frame = next(here_is.looks, None) or anew()
                 call, inner = hooks.get(id(frame), NOBODY)
+                if call is not None and gone(code):
+                    return
                 if call is not None and not inner:
                     call.end(how, frame.f_lineno, call.value(what) if how == "r" else raised((type(what), what)))
                 hooks.pop(id(frame), None)
@@ -994,27 +1064,26 @@ def _start():
                 continue
             slot, hooks = n, {}
             anew()  # this thread's finder, made before the program can have an audit hook
+            here_is.sets = True
             for event, f in ((EV.PY_START, began), (EV.PY_RESUME, went_on), (EV.PY_THROW, went_on), (EV.LINE, lined),
                              (EV.PY_RETURN, ended("r")), (EV.PY_UNWIND, ended("x"))):
+                places.append((event, f))
                 _register(n, event, f)
+            here_is.sets = False
             _set_events(n, EVERYWHERE)
             return True
         return False
 
     def unwatch():
-        """Give the place back. False when something had taken it, or had turned the recorder off there."""
-        if _tool(slot) != TOOL:
+        """Give the place back. False when something had taken it, or a part of it: then it stays as that left it."""
+        if state["lost"] or any([gone(f.code) for f in list(funcs.values()) if f.watched]) or gone(None):
             return False
-        whole = _events(slot) == EVERYWHERE
-        _set_events(slot, 0)
-        for func in list(funcs.values()):
-            if func.watched:
-                _set_local(slot, func.code, 0)
+        quiet()
         _free(slot)
-        return whole
+        return True
 
     def finish():
-        if _getpid() != pid or not state["on"]:
+        if _getpid() != pid or not (state["on"] or state["lost"]):
             return
         state["on"] = False
         if hooks is not None:
