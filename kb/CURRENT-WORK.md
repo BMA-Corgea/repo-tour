@@ -10,14 +10,22 @@ here and found via the reference table below.
 <!-- What is in motion right now: one line per active ticket/effort —
      what, why, where it stands, what is next. Never pruned while live. -->
 
+- **Foreman run 2026-12-29 (narrowed by the owner to T-119):** main went public at `787078b` on the owner's yes (GA-32, that
+  one push only). **T-119** is ready on `fix/T-119-recorder-unseen` at `9c3a4e3`, not merged and not pushed; it waits at
+  its merge gate for the owner. On public main, `repo-tour run` makes python-dotenv 1.1.0 or later take the recorder for a
+  debugger, so a program can load a different `.env` than it does on its own. On the branch it loads the same one, on Python
+  3.9 to 3.14. Python 3.12 and later record through `sys.monitoring`; 3.9 to 3.11 keep `sys.settrace` and hide it from a
+  program that only looks. Full suite: 1433 passed, 2 skipped, 1 failed because the temp folder was not `/tmp` (that file
+  passes with it). Recording takes 1.3 to 1.7 times as long as on main. **T-118** and **T-120** have approved specs (GA-31)
+  and are not built. Filed: **T-121**, T-119's small leftovers.
 - **Foreman run 2026-12-23 (the audience lane; GA-30 for T-114 and T-115, GA-28 for T-100):** **T-114** (`43d24b9`) and
-  **T-115** (`83824ac`) landed on local main, are not pushed, and wait at uat for the owner's accept. `repo-tour short`
+  **T-115** (`83824ac`) are on main, public since 2026-12-29, and wait at uat for the owner's accept. `repo-tour short`
   makes one voiced phone clip (1080x1920) of one real function, read from git at a pinned commit, with the license checked.
   `repo-tour run` records a Python command and tours only the calls that ran. The full suite on T-115's first landing: 1400
   passed, 0 failed, 2 skipped. Two fixes followed (`fix/T-115-before-push`, `f46b135`): Play on a phone goes on following
   after a small nudge of the page, and a clip's stop that shows another function's lines is refused, because it could
-  say they didn't run when they did. **T-100** is on `feat/T-100-clip-stage-window` at `717514e`: a clip's code panel grows as far as H.264 level 4.2
-  allows and is never under 420 px. Its review found two medium problems, not fixed. Filed: **T-116**, **T-117**, **T-118**.
+  say they didn't run when they did. **T-100** is on `feat/T-100-clip-stage-window` at `4f9679c`, at its merge gate with two renders to go: a clip's code panel grows as far as H.264 level 4.2
+  allows and is never under 420 px. Filed: **T-116**, **T-117**, **T-118**.
 - **Foreman run 2026-12-09 (the tour lane):** **T-104** is built, reviewed twice and voiced on a branch, and not
   landed: `fix/T-104-env-heard-as-end` at `d8a7ccd`, pushed. When the ear mishears a short file word said right after
   its own folder ("the picks engine's env", from `picks/env.py`), the voice says it as letters ("E N V") and the screen
@@ -122,8 +130,11 @@ here and found via the reference table below.
 - **T-114** (feature) — repo-tour short: a phone-shaped voiced clip (1080x1920) of one real function, c… — uat
 - **T-116** (feature) — T-114 follow-ups: repo-tour short's leftover edges, and whether main's other gi… — refine
 - **T-117** (bug) — tour-voice's Pause and Play test times the machine: read the voice's position i… — intake
-- **T-100** (feature) — A clip's code panel takes the window's size again (T-88 item 20) — auto-review
-- **T-118** (bug) — repo-tour run: small gaps left by T-115's last check (a script folder ending in… — intake
+- **T-100** (feature) — A clip's code panel takes the window's size again (T-88 item 20) — gate
+- **T-119** (bug) — repo-tour run changes which .env a program loads: python-dotenv takes the recor… — gate
+- **T-118** (bug) — repo-tour run: small gaps left by T-115's last check (a script folder ending in… — queue
+- **T-120** (feature) — A clip can show the results side by side, and a file before and after: the two … — queue
+- **T-121** (bug) — repo-tour run: small gaps left by T-119's check (slower after a thread sets a m… — intake
 
 ## Waiting on
 
@@ -137,8 +148,10 @@ here and found via the reference table below.
 - **T-106** — landed `f75e340` (GA-29); waits at uat for the owner's accept since 2026-12-12. Its spec gate was cleared
   on-behalf, so the tracker's spec_ready line for it was stale.
 - **T-107** — landed `7648e90` (GA-29); waits at uat for the owner's accept since 2026-12-12. `.autodev/evidence/T-107/uat.md` says how to see it work
-- **T-115** — not waiting on the owner yet; its spec gate cleared under GA-30. It lands after its suite, then waits for his accept.
-- **T-114** — landed `43d24b9` (GA-30), not pushed; waits at uat for the owner's accept since 2026-12-23.
+- **T-115** — landed `83824ac` (GA-30), public since 2026-12-29; waits at uat for the owner's accept.
+- **T-114** — landed `43d24b9` (GA-30), public since 2026-12-29; waits at uat for the owner's accept.
+- **T-119** — waits at its merge gate on the owner since 2026-12-29: the merge, and a second push.
+- **T-118**, **T-120** — specs approved (GA-31), not built; the owner put them off on 2026-12-29.
 
 ## Recent past (~15 items / ~30 days)
 
