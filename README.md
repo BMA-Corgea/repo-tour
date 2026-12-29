@@ -159,6 +159,8 @@ skips the model and picks by a fixed rule; `--provider` and `--model` choose ano
 - On Python 3.9 to 3.11, a program that does more with `sys.gettrace()` than test it on the spot, with `if` or `is None`,
   still sees the recorder, as `bool(sys.gettrace())` does; the page names it. On 3.12 and later the recorder holds one of
   Python's six places for monitoring tools, so a program that insists on that same place gets an error.
+- On Python 3.12 and later, if other code in the program pauses the recorder's monitoring and puts it back exactly as it
+  was, what ran in between can be missing or shown as not run, without a note.
 - In Python 3.9 and 3.10, threads that change one shared local variable can lose changes while any
   tool traces them, so a total they share may differ from a plain run.
 - Recording takes a little of Python's stack, so runaway recursion hits the limit about one call sooner.

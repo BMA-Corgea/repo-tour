@@ -382,7 +382,7 @@ describe('a recording that is not whole says so', () => {
   }, 60_000);
 
   const WAYS = ['takes', 'takes and is quiet', 'frees', 'swaps start', 'swaps resume', 'swaps throw', 'swaps line', 'swaps return', 'swaps unwind',
-    'swaps for a while', 'events off', 'events off for a while', 'own events off', 'own lines off', 'shares', 'clears'];
+    'swaps for a while', 'swaps in one thread and puts back in another', 'events off', 'events off for a while', 'own events off', 'own lines off', 'shares', 'clears'];
   it.skipIf(!WATCHED.length).each(WAYS)('3.12 and later: no line that ran is shown as not run when a program %s', async (how) => {
     await Promise.all(WATCHED.filter(([v]) => how !== 'clears' || Number(v.split('.')[1]) >= 14).map(async ([v, py]) => {
       const [t, alone] = await Promise.all([tour(py, 'loses.py', [how]), plain(py, 'loses.py', [how])]);

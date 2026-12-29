@@ -729,7 +729,7 @@ def _start():
             if event == SWAPS:  # it is about to be set: `gone` looks once it is, or here before the next one
                 if hooks is not None and not here_is.sets:
                     own = _thread.get_ident()
-                    if own in changes:
+                    if changes:  # this thread's or another's: this one may be about to put back what that one took
                         gone(None)
                     changes.add(own)
                 return
@@ -911,7 +911,10 @@ def _start():
 
     def gone(code):
         """Whether something else has the recorder's place among the tools, or a part of it: its name, its events, those of
-        this code, or a callback. Then it records no more: with some events missing, a line would go to the wrong call."""
+        this code, or a callback. Then it records no more: with some events missing, a line would go to the wrong call.
+
+        It sees how things stand now. Events switched off and on again since the last look leave no trace: what ran in between
+        is missing, or shown as not run, and nobody is told."""
         try:
             func = funcs.get(id(code))
             if (_tool(slot) is TOOL and _events(slot) == EVERYWHERE

@@ -5,6 +5,7 @@ The tool is code from outside the repository, so none of its own lines is report
 import sys
 
 TOOL = '''
+import _thread
 import sys
 MON = sys.monitoring
 E = MON.events
@@ -13,6 +14,15 @@ kept = []
 
 def nothing(*what):
     pass
+
+def elsewhere(do, *args):  # one of the two threads is the main one: of two short ones, the second may get the first one's number
+    done = _thread.allocate_lock()
+    done.acquire()
+    def run():
+        kept.append(do(*args))
+        done.release()
+    _thread.start_new_thread(run, ())
+    done.acquire()
 
 def place():
     if MON.get_tool(4) is None:
@@ -31,6 +41,8 @@ def lose(how, code):
     place()
     if how == "swaps for a while":
         kept.append(MON.register_callback(4, E.LINE, nothing))
+    elif how == "swaps in one thread and puts back in another":
+        elsewhere(MON.register_callback, 4, E.LINE, nothing)
     elif how.startswith("swaps "):
         kept.append(MON.register_callback(4, ALL[how[6:]], nothing))
     elif how == "events off":
@@ -54,7 +66,7 @@ def lose(how, code):
             MON.register_callback(4, event, None)
 
 def back(how):
-    if how == "swaps for a while":
+    if how in ("swaps for a while", "swaps in one thread and puts back in another"):
         MON.register_callback(4, E.LINE, kept.pop())
     elif how == "events off for a while":
         MON.set_events(4, kept.pop())
