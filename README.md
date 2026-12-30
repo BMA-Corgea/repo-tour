@@ -131,6 +131,10 @@ that walks through them in the order they ran. Lines that ran are bright and the
 Each stop says which line called it, how deep it is and how it ended. A stop can only be a call that
 was recorded. At most 14 are shown, and the page says how many it left out.
 
+**Recording slows your program down**, most of all when it makes many small calls. Since December 29, 2026 recording takes
+1.3 to 1.7 times as long as it did before. That is the cost of a recorder that python-dotenv doesn't take for a debugger, so
+`load_dotenv()` finds the same `.env` as when you run the program yourself.
+
 By default nothing your program held in memory is kept: no argument, no return value, no error
 message. Of the command, the page shows only the program and, when that is Python, its script or module
 and the names of Python's own options. `--values` adds all of these. What looks like a secret by its
