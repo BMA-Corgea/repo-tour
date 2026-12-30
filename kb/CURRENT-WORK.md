@@ -10,14 +10,15 @@ here and found via the reference table below.
 <!-- What is in motion right now: one line per active ticket/effort —
      what, why, where it stands, what is next. Never pruned while live. -->
 
-- **Foreman run 2026-12-29 (narrowed by the owner to T-119):** main went public at `787078b` on the owner's yes (GA-32, that
-  one push only). **T-119** is ready on `fix/T-119-recorder-unseen` at `9c3a4e3`, not merged and not pushed; it waits at
-  its merge gate for the owner. On public main, `repo-tour run` makes python-dotenv 1.1.0 or later take the recorder for a
-  debugger, so a program can load a different `.env` than it does on its own. On the branch it loads the same one, on Python
-  3.9 to 3.14. Python 3.12 and later record through `sys.monitoring`; 3.9 to 3.11 keep `sys.settrace` and hide it from a
-  program that only looks. Full suite: 1433 passed, 2 skipped, 1 failed because the temp folder was not `/tmp` (that file
-  passes with it). Recording takes 1.3 to 1.7 times as long as on main. **T-118** and **T-120** have approved specs (GA-31)
-  and are not built. Filed: **T-121**, T-119's small leftovers.
+- **Foreman runs 2026-12-29 (narrowed by the owner to T-119):** main went public at `787078b` on the owner's yes (GA-32),
+  and again the same evening with **T-119** (merge `75d2685`, GA-33: the merge and one push). `repo-tour run` made python-dotenv
+  1.1.0 or later take the recorder for a debugger, so a program could load a different `.env` than it does on its own. Now it
+  loads the same one. Python 3.12 and later record through `sys.monitoring`; 3.9 to 3.11 keep `sys.settrace` and hide it from
+  a program that only looks. Recording takes 1.3 to 1.7 times as long as it did, and the README says so. Full suite on the
+  merged main: 1434 passed, 2 skipped, 0 failed. A first run, on a busy machine, failed `tour-play`'s "writing a note or a
+  question pauses play" in both motion modes: it plays at 12 times speed, so a slow click lands after the stop has ended. That
+  file passed alone three times and in the clean run. It is the same fault as **T-117**'s. **T-118** and **T-120** have approved
+  specs (GA-31) and are not built. Filed: **T-121**, T-119's small leftovers.
 - **Foreman run 2026-12-23 (the audience lane; GA-30 for T-114 and T-115, GA-28 for T-100):** **T-114** (`43d24b9`) and
   **T-115** (`83824ac`) are on main, public since 2026-12-29, and wait at uat for the owner's accept. `repo-tour short`
   makes one voiced phone clip (1080x1920) of one real function, read from git at a pinned commit, with the license checked.
@@ -131,7 +132,7 @@ here and found via the reference table below.
 - **T-116** (feature) — T-114 follow-ups: repo-tour short's leftover edges, and whether main's other gi… — refine
 - **T-117** (bug) — tour-voice's Pause and Play test times the machine: read the voice's position i… — intake
 - **T-100** (feature) — A clip's code panel takes the window's size again (T-88 item 20) — gate
-- **T-119** (bug) — repo-tour run changes which .env a program loads: python-dotenv takes the recor… — gate
+- **T-119** (bug) — repo-tour run changes which .env a program loads: python-dotenv takes the recor… — uat
 - **T-118** (bug) — repo-tour run: small gaps left by T-115's last check (a script folder ending in… — queue
 - **T-120** (feature) — A clip can show the results side by side, and a file before and after: the two … — queue
 - **T-121** (bug) — repo-tour run: small gaps left by T-119's check (slower after a thread sets a m… — intake
@@ -150,7 +151,7 @@ here and found via the reference table below.
 - **T-107** — landed `7648e90` (GA-29); waits at uat for the owner's accept since 2026-12-12. `.autodev/evidence/T-107/uat.md` says how to see it work
 - **T-115** — landed `83824ac` (GA-30), public since 2026-12-29; waits at uat for the owner's accept.
 - **T-114** — landed `43d24b9` (GA-30), public since 2026-12-29; waits at uat for the owner's accept.
-- **T-119** — waits at its merge gate on the owner since 2026-12-29: the merge, and a second push.
+- **T-119** — landed `75d2685` (GA-33), public since 2026-12-29; waits at uat for the owner's accept.
 - **T-118**, **T-120** — specs approved (GA-31), not built; the owner put them off on 2026-12-29.
 
 ## Recent past (~15 items / ~30 days)
