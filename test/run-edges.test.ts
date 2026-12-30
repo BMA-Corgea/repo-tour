@@ -22,6 +22,10 @@ for (const name of ['python3', 'python3.9', 'python3.10', 'python3.11', 'python3
   if (r.status === 0 && v && exe && Number(v.split('.')[1]) >= 9 && !PYTHONS.has(v)) PYTHONS.set(v, exe);
 }
 const PY = [...PYTHONS.values()][0] ?? 'python3';
+/** 3.12 and later are watched through sys.monitoring, the ones before through a trace function. */
+const watched = (v: string): boolean => Number(v.split('.')[1]) >= 12;
+const TRACED = [...PYTHONS].filter(([v]) => !watched(v));
+const WATCHED = [...PYTHONS].filter(([v]) => watched(v));
 const ENV: NodeJS.ProcessEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' };
 delete ENV['PYTHONPATH'];
 
@@ -84,8 +88,8 @@ describe('the run is the same with the recorder in it', () => {
       const [was, got] = await Promise.all([plain(py, script), tour(py, script)]);
       expect([v, got.code, got.stdout, got.stderr]).toEqual([v, ...was]);
       expect(was[0]).toBe(0);
-      const cutOff = got.html.includes('this Python stops all tracing there');   // 3.9 itself, and the page says so
-      expect([v, cutOff]).toEqual([v, script === 'deep.py' && v === '3.9']);
+      const cutOff = got.html.includes('this Python stops all tracing there');   // 3.9 and 3.10 themselves, and the page says so
+      expect([v, cutOff]).toEqual([v, script === 'deep.py' && (v === '3.9' || v === '3.10')]);
       if (!cutOff) expect([v, got.by(first).endName]).toEqual([v, 'Returned']);
     }));
   }, 120_000);
@@ -268,7 +272,7 @@ describe('a recording that is not whole says so', () => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
       const t = await tour(py, 'unseen.py');
       expect(t.html).toContain('Python does not show the recorder a call of that kind');
-      expect(t.html).toContain('threads below Python');
+      expect([v, t.html.includes('threads below Python'), t.stops.some((s) => s.title === 'work')]).toEqual([v, !watched(v), watched(v)]);
       expect([v, t.html.includes('At least')]).toEqual([v, true]);
     }));
   }, 60_000);
@@ -297,12 +301,140 @@ describe('a recording that is not whole says so', () => {
     }));
   }, 60_000);
 
-  it('something else traced for a while', async () => {
+  it.each([['asks.py', ['main', 'asks']], ['asks_all_ways.py', ['main', 'jumps', 'far']]])('a program that asks whether something traces it, and uses the answer on the spot, is told what a plain run is: %s', async (script, stops) => {
     await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, script), plain(py, script)]);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, stops]);
+      expect([v, `${t.html} ${t.say.join(' ')}`.includes('asked Python whether')]).toEqual([v, false]);
+    }));
+  }, 60_000);
+
+  it('a program that keeps the answer is told the truth before 3.12, its recording goes on, and the page and the terminal name who asked', async () => {
+    const lib = path.join(dir, 'asker');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.writeFileSync(path.join(lib, 'keeper.py'), 'import sys\n\n\ndef keep():\n    held = sys.gettrace()\n    return held\n');
+    fs.writeFileSync(path.join(dir, 'edge', 'keeps_too.py'), 'import doctest\nimport keeper\n\n\ndef main():\n    keeper.keep()\n    doctest.run_docstring_examples(main, {})\n    return after()\n\n\ndef after():\n    return 1\n\n\nmain()\n');
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const says = 'asked Python whether a debugger was on, and the recorder looks like one. This run may differ from a plain one.';
+      const t = await tour(py, 'asks_and_keeps.py');
+      expect([v, t.stdout]).toEqual([v, watched(v) ? 'not traced after\n' : 'traced after\n']);
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'kept', 'Keeper.__init__', 'after']]);
+      expect([v, t.html.includes(`The program ${says}`), t.say.includes(`The program ${says}`)]).toEqual([v, !watched(v), !watched(v)]);
+      const other = await tour(py, 'keeps_too.py', [], undefined, { ...ENV, PYTHONPATH: lib });
+      expect([v, other.stops.map((s) => s.title)]).toEqual([v, ['main', 'after']]);
+      // a library is named, and the standard library, which keeps the answer too, is not
+      expect([v, other.html.includes(`keeper ${says}`), other.say.filter((l) => l.includes('asked Python'))]).toEqual([v, !watched(v), watched(v) ? [] : [`keeper ${says}`]]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: with no place left among the monitoring tools, the older way records, and says who asked', async () => {
+    const lib = path.join(dir, 'full');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.writeFileSync(path.join(lib, 'sitecustomize.py'), 'import sys\nfor n in range(6):\n    sys.monitoring.use_tool_id(n, "held")\n');
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'asks_and_keeps.py', [], undefined, { ...ENV, PYTHONPATH: lib });
+      expect([v, t.code, t.stops.map((s) => s.title)]).toEqual([v, 0, ['main', 'kept', 'Keeper.__init__', 'after']]);
+      expect([v, t.html.includes('The program asked Python whether a debugger was on')]).toEqual([v, true]);
+      // however it is asked, the answer is the same
+      const each = await tour(py, 'asks.py', [], undefined, { ...ENV, PYTHONPATH: lib });
+      expect([v, each.stdout, each.html.includes('The program asked Python whether a debugger was on')]).toEqual([v, 'False True yes\n', true]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: with its usual place among the monitoring tools taken, it takes another', async () => {
+    const lib = path.join(dir, 'fourth');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.writeFileSync(path.join(lib, 'sitecustomize.py'), 'import sys\nsys.monitoring.use_tool_id(4, "held")\n');
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'traced.py', [], undefined, { ...ENV, PYTHONPATH: lib });   // its own tracer would stop the older way
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'quiet', 'one', 'two', 'three']]);
+      expect([v, t.html.includes('Calls made in between are missing')]).toEqual([v, false]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!TRACED.length)('something else traced for a while', async () => {
+    await Promise.all(TRACED.map(async ([v, py]) => {
       const t = await tour(py, 'traced.py');
       expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'quiet', 'one', 'three']]);
       expect([v, t.by('quiet').text]).toEqual([v, expect.stringMatching(/At least \d of its 6 lines of code ran/)]);
       expect(t.html).toContain('Calls made in between are missing');
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: something else traced for a while, and nothing is missing', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'traced.py');
+      expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['main', 'quiet', 'one', 'two', 'three']]);
+      expect([v, t.by('quiet').text]).toEqual([v, expect.stringMatching(/All 6 of its lines of code ran/)]);
+      expect([v, t.html.includes('Calls made in between are missing')]).toEqual([v, false]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: another tool of sys.monitoring beside the recorder, or in its place', async () => {
+    await Promise.all(WATCHED.flatMap(([v, py]) => ['polite', 'takes', 'frees'].map(async (how) => {
+      const [t, alone] = await Promise.all([tour(py, 'takes.py', [how]), plain(py, 'takes.py', [how])]);
+      expect([v, how, t.code, t.stdout, t.stderr]).toEqual([v, how, ...alone]);
+      // a place given back and taken by nobody may go on being told: which Pythons do is their own affair
+      if (how !== 'frees') expect([v, how, t.stops.map((s) => s.title)]).toEqual([v, how, how === 'polite' ? ['main', 'before', 'after'] : ['main', 'before']]);
+      expect([v, how, t.html.includes('something else took the recorder\'s place among Python\'s monitoring tools')]).toEqual([v, how, how !== 'polite']);
+    })));
+  }, 60_000);
+
+  const WAYS = ['takes', 'takes and is quiet', 'frees', 'swaps start', 'swaps resume', 'swaps throw', 'swaps line', 'swaps return', 'swaps unwind',
+    'swaps for a while', 'swaps in one thread and puts back in another', 'events off', 'events off for a while', 'own events off', 'own lines off', 'shares', 'clears'];
+  it.skipIf(!WATCHED.length).each(WAYS)('3.12 and later: no line that ran is shown as not run when a program %s', async (how) => {
+    await Promise.all(WATCHED.filter(([v]) => how !== 'clears' || Number(v.split('.')[1]) >= 14).map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, 'loses.py', [how]), plain(py, 'loses.py', [how])]);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
+      expect([v, alone[0]]).toEqual([v, 0]);
+      expect([v, t.html.includes('The recording stopped before the program did')]).toEqual([v, true]);
+      expect([v, t.by('work').text]).toEqual([v, expect.stringMatching(/At least \d of its 6 lines of code ran/)]);
+      // every line of the others runs; `pick` leaves out its `raise`, and its first call the two lines after that
+      const short = t.stops.filter((s) => !/All \d+ of its|Both of its|At least \d/.test(s.text) && !(s.title === 'pick' && s.lit.length >= 2));
+      expect([v, short.map((s) => [s.title, s.text])]).toEqual([v, []]);
+      expect([v, t.html.includes('Later calls may be missing, and so may lines of the calls that had begun')]).toEqual([v, true]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: its place taken before a function ran, it says so and not that none ran', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const t = await tour(py, 'takes_first.py');
+      expect([v, t.code, t.stdout, t.stderr, t.page, t.say.length]).toEqual([v, 0, 'worked\n', '', null, 1]);
+      expect(t.say[0]).toMatch(/^No tour: something else took the recorder's place among Python's monitoring tools, and no function in \S+ was recorded before that\.$/);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: the place is given back in a forked child, and at the end', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, 'places.py'), plain(py, 'places.py')]);
+      expect([v, ...alone]).toEqual([v, 0, 'in a child: 0 held\nat the end: 0 held\n', '']);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: a call that begins where another ended without a word is not taken for it', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const [past, thrown] = await Promise.all([tour(py, 'reused.py', ['past the limit'], 3), tour(py, 'reused.py', ['thrown into'])]);
+      expect([v, past.stdout, lines('reused.py', past.by('pick'))]).toEqual([v, 'first\nsecond\n', ['if first:', 'yield "first"']]);
+      expect([v, thrown.by('wait').endName]).toEqual([v, 'Ended']);   // not the error thrown into the second one, which never began
+    }));
+  }, 60_000);
+
+  it.skipIf(!WATCHED.length)('3.12 and later: a call that ends at the edge of the stack is seen to end', async () => {
+    await Promise.all(WATCHED.map(async ([v, py]) => {
+      const rows = (await recorded(py, 'brink.py')).trim().split('\n').map((r) => JSON.parse(r) as unknown[]);
+      const began = rows.filter((r) => r[0] === 'c').map((r) => r[1]);
+      const ended = new Set(rows.filter((r) => r[0] === 'e' && (r[2] === 'r' || r[2] === 'x')).map((r) => r[1]));
+      expect([v, began.length > 10_000, began.filter((id) => !ended.has(id))]).toEqual([v, true, []]);
+    }));
+  }, 60_000);
+
+  it('a tool that counts the files it sees run is not shown the recorder', async () => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [t, alone] = await Promise.all([tour(py, 'counted.py'), plain(py, 'counted.py')]);
+      expect([v, ...alone]).toEqual([v, 0, "True ['counted.py']\n", '']);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...alone]);
     }));
   }, 60_000);
 
@@ -412,8 +544,21 @@ describe('the totals are true', () => {
   }, 30_000);
 
   it('does not claim that nothing ran when the recorder may have been turned off', async () => {
-    const t = await tour(PY, 'unwatched.py');
-    expect([t.code, t.page]).toEqual([0, null]);
-    expect(t.say.join(' ')).toMatch(/was recorded\. Either none ran, or the recorder could not see it: a debugger, a tracer/);
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const t = await tour(py, 'unwatched.py');
+      expect([v, t.code, t.page !== null]).toEqual([v, 0, watched(v)]);
+      if (watched(v)) expect([v, t.stops.map((s) => s.title)]).toEqual([v, ['work']]);
+      else expect(t.say.join(' ')).toMatch(/was recorded\. Either none ran, or the recorder could not see it\..* A debugger, a tracer/);
+    }));
   }, 30_000);
+
+  it.each(['a child, as a reloader starts', 'a fork', 'a pool of forks'])('does not claim that nothing ran when it ran in another process: %s', async (how) => {
+    await Promise.all([...PYTHONS].map(async ([v, py]) => {
+      const [was, t] = await Promise.all([plain(py, 'elsewhere.py', [how]), tour(py, 'elsewhere.py', [how])]);
+      expect([v, t.code, t.stdout, t.stderr]).toEqual([v, ...was]);
+      expect([v, was[0], was[1]]).toEqual([v, 0, 'home ran\n']);
+      expect([v, t.page, t.say.length]).toEqual([v, null, 2]);
+      expect(t.say.join(' ')).toMatch(/no function in \S+ was recorded\. Either none ran, or .*does not follow other processes: programs this one starts, or copies of itself \(fork\)\./);
+    }));
+  }, 60_000);
 });
